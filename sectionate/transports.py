@@ -9,14 +9,6 @@ from .gridutils import (
 from .section import distance_on_unit_sphere
 
 
-
-
-
-
-
-
-
-
 def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     """
     Find the `grid` indices of the N-1 velocity points defined by the consecutive indices of
@@ -27,13 +19,13 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     -----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables
-    i_c: int
+    i_c: array of int
         vorticity point indices along "X" dimension
-    j_c: int
+    j_c: array of int
         vorticity point indices along "Y" dimension
     f_c: array of int or None
-        Face indices of the vorticity points for multi-tile grids (`face_connections`);
-        None for single-tile grids.
+        Tile (face) indices of the vorticity points. Required on a multi-tile grid
+        (`face_connections`); may be None on a single-tile grid.
 
     RETURNS:
     --------
@@ -44,11 +36,11 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
           - "j" : "Y"-dimension index of appropriate "U" or "V" velocity
           - "Yinc" : True if point was passed through while going in positive "j"-index direction
           - "Xinc" : True if point was passed through while going in positive "i"-index direction
-        For multi-tile grids (`f_c` given) the dict additionally contains:
-          - "face" : face index of the velocity point
+          - "face" : tile (face) index of the velocity point (only when `f_c` is given)
           - "Lsign" : +1 if the velocity's positive direction points left of the section's
-            direction of travel, else -1 (a geometric sign that stays consistent across
-            rotated face seams; used in place of "Xinc"/"Yinc").
+            direction of travel, else -1 (consistent across rotated tile seams)
+          - "q" : for each velocity face, the index into `i_c`/`j_c` of the corner it starts
+            at (a seam crossing written with both spellings of a corner gives no face)
     """
     from .topology import corner_topology
 
@@ -94,10 +86,10 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
             (int(faces[k + 1]), int(j_c[k + 1]) + t, int(i_c[k + 1]) + t),
         )
         pick = next(
-            (s for s in stored if s[7] == want),
-            next((s for s in stored if s[1] == faces[k]), stored[0]),
+            (s for s in stored if s.slots == want),
+            next((s for s in stored if s.face == faces[k]), stored[0]),
         )
-        v, f, jv, iv, _to_cell, _from_cell, step, _slots = pick
+        v, f, jv, iv, step = pick.var, pick.face, pick.j, pick.i, pick.step
 
         if v == "U":
             # `+x` velocity: it points left of travel when travel runs in `-y`.
@@ -127,8 +119,6 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     if f_c is not None:
         uvindices["face"] = np.array(vface, dtype=np.int64)
     return uvindices
-
-
 
 
 def uvcoords_from_uvindices(grid, uvindices):
@@ -185,10 +175,6 @@ def uvcoords_from_uvindices(grid, uvindices):
 
     for p in range(len(uvindices["var"])):
         var, i, j = uvindices["var"][p], uvindices["i"][p], uvindices["j"][p]
-        if var not in ("U", "V"):
-            # Degenerate edge (e.g. a seam crossing through a shared corner): no point.
-            lons[p], lats[p] = np.nan, np.nan
-            continue
         # On multi-tile grids, also select the velocity point's face.
         fsel = {facedim: int(faces[p])} if (facedim is not None and faces is not None) else {}
         if var == "U":
@@ -408,9 +394,7 @@ def convergent_transport(
     # Per-edge sign: +1 if the velocity's positive direction points left of the
     # section's direction of travel. Both are read in the frame the velocity is
     # stored in, so a rotated or reversed seam needs no special case, and an edge
-    # whose two corners happen to coincide still gets a definite answer. This is the
-    # only sign there is now: the face-frame `Usign`/`Vsign` said the same thing on a
-    # single-tile grid and the wrong thing on any other, so they are gone.
+    # whose two corners happen to coincide still gets a definite answer.
     sect["Lsign"] = xr.DataArray(uvindices["Lsign"], dims=sect_coord)
 
     mask_types = (np.ndarray, dask.array.Array, xr.DataArray)
@@ -638,11 +622,9 @@ def is_mask_inside(mask, grid, sect, idx=0):
     facedim = get_facedim(grid)
     fsel = {facedim: int(sect["face"][idx])} if (facedim is not None and "face" in sect) else {}
     # Pick the neighbouring tracer cell on the side the stored velocity's positive direction
-    # points to, using the geometric `Lsign` (+1 if that direction is left of travel) rather
-    # than the face-frame `Usign`/`Vsign`. On single-tile 'outer'/'right' grids `Lsign` equals
-    # `Usign`/`Vsign` for the relevant face, so this is unchanged there; on 'left' (MITgcm/ECCO)
-    # and rotated multi-tile seams it carries the correct staggering/topology, where the
-    # face-frame signs would select the wrong side and invert `positive_in`.
+    # points to, using `Lsign` (+1 if that direction is left of travel). It is read in the frame
+    # the velocity is stored in, so it is right on 'left' (MITgcm/ECCO) grids and across rotated
+    # multi-tile seams too.
     if sect["var"][idx]=="U":
         i = (
             sect["i"][idx]

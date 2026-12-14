@@ -27,6 +27,32 @@ python -m ipykernel install --user --name docs_env_sectionate --display-name "do
 jupyter-lab
 ```
 
+Upgrading from 0.3 to 0.4
+-------------------------
+
+0.4 reads the grid's topology from the `xgcm.Grid` itself, which is what lets it trace
+sections across tripolar folds and multi-tile grids. Code written for 0.3 needs these
+changes:
+
+- **No `topology` keyword.** Declare the topology on the grid instead: a zonally
+  periodic axis with `padding={"X": "periodic", ...}`, a tripolar fold with
+  `padding={"Y": {"fold": "corner"}}` (F-point pivot, as in MOM6) or `{"fold": "center"}`
+  (T-point pivot), and tiles with `face_connections`. This needs `xgcm >= 0.10.1`.
+  `grid_section(..., topology=...)` raises a `ValueError` saying so.
+- **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each
+  point's tile index (zeros on a single-tile grid). Pass it on to the transport and
+  tracer functions; it is required on a multi-tile grid.
+- **Open sections use a left-of-transect sign.** For a section whose ends are far
+  apart, `positive_in=True` means positive transport to the left of the direction of
+  travel, from the first waypoint to the last, and a `UserWarning` says so. Some open
+  sections change sign relative to 0.3.
+- **Removed functions:** `create_section`, `create_section_composite`,
+  `infer_grid_path_from_geo` and `fold_partner_offset`. Use `grid_section`.
+  `convergent_transport` no longer takes `layer` or `interface`: declare the vertical
+  axis on the grid instead.
+- **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and
+  must be traced again.
+
 Releasing
 ---------
 

@@ -38,6 +38,7 @@ the native index that stores it, where one does.
 """
 
 from collections.abc import Mapping
+from typing import NamedTuple, Optional
 
 import numpy as np
 import xarray as xr
@@ -46,13 +47,18 @@ from scipy.sparse.csgraph import connected_components
 
 from .gridutils import corner_position, get_facedim, get_geo_corners
 
+EARTH_RADIUS_M = 6.371e6
+
+# Corners closer than this many metres sit at the same place (see `plateau_labels`):
+# far below any real grid spacing, far above floating-point round-off.
+COINCIDENT_TOLERANCE_M = 1.e-3
+
 
 def _faced(da, dims, facedim):
     """`da`'s values with a leading face axis, real or synthetic."""
     if facedim is None:
         return da.transpose(*dims).values[None, ...]
     return da.transpose(facedim, ..., *dims).values
-
 
 
 def _lonlat_to_xyz(lon, lat):
@@ -63,6 +69,21 @@ def _lonlat_to_xyz(lon, lat):
     return np.stack(
         [np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1
     )
+
+
+class StoredFace(NamedTuple):
+    """
+    One native storage of the velocity face between two adjacent corners (see
+    `CornerTopology.edge_velocities`).
+    """
+    var: str                  # "U" (an X-direction velocity) or "V" (a Y-direction one)
+    face: int                 # the tile it is stored on
+    j: int                    # its native index on that tile
+    i: int
+    to_cell: Optional[int]    # global id of the tracer cell its positive direction points to,
+    from_cell: Optional[int]  # ... and from, in its own tile's frame (None: off the tile)
+    step: tuple               # the step (dJ, dI) between the two corners, in that frame
+    slots: tuple              # the two corner slots (face, J, I) it was read from
 
 
 class Identification:
@@ -581,7 +602,7 @@ class CornerTopology:
 
     # -------------------------------------------------------------- plateaus
 
-    def plateau_labels(self, tolerance_m=1e-3):
+    def plateau_labels(self, tolerance_m=COINCIDENT_TOLERANCE_M):
         """
         Group corners that are distinct but sit at the same place.
 
@@ -607,7 +628,7 @@ class CornerTopology:
         xa = _lonlat_to_xyz(lon[a], lat[a])
         xb = _lonlat_to_xyz(lon[b], lat[b])
         chord = np.full(a.shape, np.inf)
-        chord[ok] = np.linalg.norm(xa[ok] - xb[ok], axis=-1) * 6.371e6
+        chord[ok] = np.linalg.norm(xa[ok] - xb[ok], axis=-1) * EARTH_RADIUS_M
         deg = chord < tolerance_m
         if deg.any():
             g = coo_matrix(
@@ -621,13 +642,26 @@ class CornerTopology:
         self._plateau_cache = (key, labels)
         return labels
 
+    def plateau_members(self):
+        """The nodes of each plateau (see `plateau_labels`), as a dict keyed by plateau label."""
+        if getattr(self, "_plateau_members_cache", None) is None:
+            plateau = self.plateau_labels()
+            order = np.argsort(plateau, kind="stable")
+            labels = plateau[order]
+            starts = np.r_[0, np.flatnonzero(np.diff(labels)) + 1, labels.size]
+            self._plateau_members_cache = {
+                int(labels[lo]): [int(n) for n in order[lo:hi]]
+                for lo, hi in zip(starts[:-1], starts[1:])
+            }
+        return self._plateau_members_cache
+
     # ------------------------------------------------------ edges -> velocities
 
     def edge_velocities(self, node_a, node_b):
         """
         Every native storage of the velocity face between two adjacent corner nodes.
 
-        Each entry is ``(var, face, j, i, to_cell, from_cell, step, slots)``: the
+        Each entry is a `StoredFace` ``(var, face, j, i, to_cell, from_cell, step, slots)``: the
         velocity component and its native index, the global tracer-cell ids its
         positive direction points to and from *in its own face's frame*, the step
         ``(dJ, dI)`` from `node_a` to `node_b` in that same frame, and the pair of
@@ -670,14 +704,14 @@ class CornerTopology:
                     i = I - t
                     if 0 <= i < self.nxq and 0 <= jc < Nyc:
                         out.append(
-                            ("U", f, jc, i, gid(jc, I), gid(jc, I - 1), step, slots)
+                            StoredFace("U", f, jc, i, gid(jc, I), gid(jc, I - 1), step, slots)
                         )
                 else:             # a horizontal lattice edge: a Y-direction velocity
                     J, ic = Ja, min(Ia, Ib)
                     j = J - t
                     if 0 <= j < self.nyq and 0 <= ic < Nxc:
                         out.append(
-                            ("V", f, j, ic, gid(J, ic), gid(J - 1, ic), step, slots)
+                            StoredFace("V", f, j, ic, gid(J, ic), gid(J - 1, ic), step, slots)
                         )
         return out
 
@@ -731,7 +765,7 @@ class CornerTopology:
         self._handed = handed
         return handed
 
-    def cells_of_edge(self, node_a, node_b):
+    def _cells_of_edge(self, node_a, node_b):
         """The (up to two) tracer cells an edge separates, as global ids."""
         shared = set(self._cells_around(node_a)) & set(self._cells_around(node_b))
         return {(f * self.Nyc + j) * self.Nxc + i for f, j, i in shared}
@@ -814,7 +848,7 @@ class CornerTopology:
                     nB = int(self.node_id[f, jc + 1, I])
                     # `+x` points from the cell on the slot's low side to the high
                     own = gid(f, jc, I if I == 0 else I - 1)
-                    other = (self.cells_of_edge(nA, nB) - {own} - {None})
+                    other = (self._cells_of_edge(nA, nB) - {own} - {None})
                     other = next(iter(other)) if other else None
                     Uo[f, jc, I] = (
                         value(nA, nB, own, other) if I == 0
@@ -825,7 +859,7 @@ class CornerTopology:
                     nA = int(self.node_id[f, J, ic])
                     nB = int(self.node_id[f, J, ic + 1])
                     own = gid(f, J if J == 0 else J - 1, ic)
-                    other = (self.cells_of_edge(nA, nB) - {own} - {None})
+                    other = (self._cells_of_edge(nA, nB) - {own} - {None})
                     other = next(iter(other)) if other else None
                     Vo[f, J, ic] = (
                         value(nA, nB, own, other) if J == 0
@@ -952,7 +986,7 @@ class CornerTopology:
             if hi - lo < 2:
                 continue
             block = pts[lo:hi]
-            d = np.linalg.norm(block - block[0], axis=1).max() * 6.371e6
+            d = np.linalg.norm(block - block[0], axis=1).max() * EARTH_RADIUS_M
             if d > worst:
                 worst, worst_node = float(d), int(lab[lo])
         if worst > tolerance_m:
@@ -993,15 +1027,14 @@ def declare_identifications(grid, identifications):
     return ct
 
 
-def corner_topology(grid, identifications=None):
+def corner_topology(grid):
     """
     The `CornerTopology` of `grid`, cached on the grid instance.
 
     Resolving the topology touches every corner of the grid once, so it is worth
-    reusing across the several places in a section's life that need it.
+    reusing across the several places in a section's life that need it. To add
+    identifications the grid's metadata cannot express, use `declare_identifications`.
     """
-    if identifications:
-        return CornerTopology(grid, identifications=identifications)
     cached = getattr(grid, "_sectionate_corner_topology", None)
     if cached is None:
         cached = CornerTopology(grid)
@@ -1045,9 +1078,6 @@ def _tangential_is_forward(axis, side, axis2, side2):
     inward2 = (-out2[0], -out2[1])
     k = next(k for k in range(4) if _rot90(out1, k) == inward2)
     return _rot90(tan1, k) == tan2
-
-
-
 
 
 def fold_mirror(K, seam_len, pivot_on_seam):

@@ -264,3 +264,23 @@ def test_join_sections_keeps_the_curve():
     south = Section("south", ([50., 100.], [30., 30.]), curve="latitude circle")
     with pytest.raises(ValueError, match="same latitude"):
         join_sections("two latitudes", north, south)
+
+def test_v03_calls_get_a_clear_message():
+    """The `topology` keyword and pre-0.4 saved sections (no `f_c`) raise and say what to do instead."""
+    import json
+    import pytest
+    from sectionate.section import grid_section
+    from sectionate.utils import load_gridded_section
+
+    with pytest.raises(ValueError, match="no longer takes `topology`"):
+        grid_section(None, [0, 1], [0, 0], topology="MOM-tripolar")
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        grid_section(None, [0, 1], [0, 0], curv="great circle")
+
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "old.json")
+        json.dump({"name": "s", "lons_c": [0., 1.], "lats_c": [0., 0.], "i_c": [0, 1], "j_c": [0, 0]},
+                  open(path, "w"))
+        with pytest.raises(ValueError, match="saved by sectionate < 0.4"):
+            load_gridded_section(path, None)

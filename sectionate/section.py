@@ -3,11 +3,6 @@ import xarray as xr
 
 from .gridutils import get_geo_corners, get_facedim
 
-# Two corner indices map to the same physical point on seams that fold Tor wrap (e.g.
-# the bipolar north fold). Geodesic distances below this many metres are treated as
-# the same point: far below any real grid spacing, far above float round-trip error.
-COINCIDENT_TOLERANCE_M = 1.e-3
-
 # Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
 # (radians, for both curve types) are treated as tied and broken deterministically by
 # index, so the path is independent of platform and of travel direction.
@@ -272,7 +267,7 @@ def join_sections(name, *sections, **kwargs):
             
     return section
         
-def grid_section(grid, lons, lats, curve="great circle"):
+def grid_section(grid, lons, lats, curve="great circle", **removed):
     """
     Compute composite section along model `grid` velocity faces that approximates paths
     between consecutive points defined by (lons, lats).
@@ -317,6 +312,14 @@ def grid_section(grid, lons, lats, curve="great circle"):
         zeros there rather than absent -- the shape of the answer does not depend on
         the shape of the grid.
     """
+    if "topology" in removed:
+        raise ValueError(
+            "grid_section no longer takes `topology`: since sectionate 0.4 it is read from "
+            "the xgcm.Grid itself. Declare a zonally periodic axis with padding='periodic' and "
+            "a tripolar fold with padding={'Y': {'fold': ...}} (xgcm >= 0.10.1) instead."
+        )
+    if removed:
+        raise TypeError(f"grid_section got unexpected keyword arguments {sorted(removed)}.")
     from .topology import corner_topology
     from .walk import find_closest_corner, infer_grid_path, native_path
 
@@ -377,10 +380,9 @@ def _check_supported_topology(grid):
     north fold as ``padding={"Y": {"fold": ...}}`` on a single-tile grid. sectionate handles
     both of those natively.
 
-    A grid can still prove unsupported once its corner graph is actually built -- a corner that
-    ends up with more than four neighbours, or a staggered grid whose seam corners are stored on
-    no face, for instance. Those are rejected there, each with its own reason; see
-    `sectionate.topology.CornerTopology`.
+    A grid can still prove unsupported once its corner graph is actually built -- for instance a
+    set of `face_connections` that glues two corners of one face together. Those cases raise
+    there, each with its own reason; see `sectionate.topology.CornerTopology`.
     """
     facedim = grid._facedim
     connections = (getattr(grid, "_face_connections", None) or {}).get(facedim, {})
