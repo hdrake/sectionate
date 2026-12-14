@@ -338,11 +338,16 @@ def convergent_transport(
     geometry : str
         Geometry to use to check orientation of the section. Supported geometries are ["cartesian", "spherical"].
         Default: "spherical".
-    positive_in : bool or xr.DataArray of type bool
-        If True, convergence is defined as "inwards" with respect to the corresponding "geometry".
-        If False, convergence is defined as "outwards" (equivalently, negative the inward convergence).
-        If a boolean xr.DataArray, get value of positive_in by selecting the value of the mask on the inside
-        of an arbitrary velocity face.
+    positive_in : bool, (lon, lat) tuple, or xr.DataArray of type bool
+        Which way is positive for a *closed* section. A closed loop on the sphere splits it into
+        two sides, and by default **inside is the side of the loop that does not contain the
+        North Pole**: the region a local box draws around, or everything south of a ring that
+        encircles the globe (as for an overturning streamfunction). A loop that passes through
+        the North Pole has no such side, and its inside is the smaller one.
+        If True, positive transport is into that inside; if False, out of it.
+        If a (lon, lat) point, inside is instead the side containing that point, e.g.
+        `positive_in=(0, 90)` to count transport into the Arctic as positive.
+        If a boolean xr.DataArray cell mask, inside is where the mask is True.
         For *open* sections (whose first and last waypoints are far apart) there is no enclosing
         polygon, so "inwards"/"outwards" is undefined. In that case the sign instead follows the
         left-of-transect convention: `positive_in=True` makes positive transport point to the LEFT
@@ -398,9 +403,14 @@ def convergent_transport(
     sect["Lsign"] = xr.DataArray(uvindices["Lsign"], dims=sect_coord)
 
     mask_types = (np.ndarray, dask.array.Array, xr.DataArray)
+    inside_point = None
+    if isinstance(positive_in, tuple):
+        if len(positive_in) != 2:
+            raise ValueError("`positive_in` given as a point must be (lon, lat), in degrees.")
+        inside_point, positive_in = positive_in, True
     if isinstance(positive_in, mask_types):
         positive_in = is_mask_inside(positive_in, grid, sect)
-        
+
     else:
         if (geometry == "cartesian") and (grid.axes["X"].padding == "periodic"):
             raise ValueError("Periodic cartesian domains are not yet supported!")
@@ -421,6 +431,12 @@ def convergent_transport(
         section_is_open = (
             distance_on_unit_sphere(lons_q[0], lats_q[0], lons_q[-1], lats_q[-1]) > 10.
         )
+        if section_is_open and inside_point is not None:
+            raise ValueError(
+                "`positive_in` was given as a point inside the region, but this section is open "
+                "(its first and last waypoints are far apart), so it has no inside. Pass "
+                "`positive_in=True` or `False` to choose the left- or right-of-transect sign."
+            )
         if section_is_open:
             # An open section encloses no polygon, so the inward/outward meaning of
             # `positive_in` is undefined. Fall back to the left-of-transect convention:
@@ -437,21 +453,15 @@ def convergent_transport(
             )
         else:
             # Closed section encloses a polygon: orient so `positive_in` means "into" it.
-            if np.any(np.abs(np.asarray(lats_q, dtype=float)) > 90. - 1.e-6):
-                warnings.warn(
-                    "This closed section has a corner on a geographic pole, and the "
-                    "inward sense of `positive_in` cannot be determined reliably "
-                    "there. Orientation comes from the signed area of a stereographic "
-                    "projection, which sends one pole to infinity, so a corner sitting "
-                    "on it dominates the area and can invert the result -- it does so "
-                    "for the cells around the Arctic cap's pole on a lat-lon-cap grid. "
-                    "Check the sign, or pass `positive_in` as a cell mask, which is "
-                    "decided from the cells either side of a face and does not use the "
-                    "projection at all."
+            if inside_point is not None:
+                # Inside is the side holding the given point: it is on the left of travel
+                # exactly when the point is.
+                counterclockwise = _left_side_contains(lons_q, lats_q, *inside_point)
+            else:
+                # Inside is the side of the loop without the North Pole.
+                counterclockwise = is_section_counterclockwise(
+                    lons_q, lats_q, geometry=geometry
                 )
-            counterclockwise = is_section_counterclockwise(
-                lons_q, lats_q, geometry=geometry
-            )
             positive_in = positive_in ^ (not(counterclockwise))
     orient_fact = 1 if positive_in else -1
 
@@ -535,9 +545,12 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     undefined for open sections; callers should instead rely on the left-of-transect convention (positive
     transport to the left of travel from the first to the last waypoint).
 
-    For the case `geometry="spherical"`, the periodic nature of the longitude coordinate complicates things;
-    instead of working in spherical coordinates, we use a South-Pole stereographic projection of the surface of the sphere
-    and evaluate the orientation of the projected polygon with respect to the stereographic plane.
+    For the case `geometry="spherical"`, a closed loop on the sphere bounds two regions, so "counterclockwise"
+    needs a choice of inside. Here inside is the side of the loop that does *not* contain the North Pole
+    (a local box's interior, or everything south of a ring that encircles the globe). It is decided by a
+    stereographic projection centred on the South Pole, which sends the North Pole to infinity, so the
+    projected loop bounds exactly that side. A loop that passes through the North Pole has no such side; its
+    inside is then the smaller of the two regions, from the loop's signed spherical area.
 
     PARAMETERS:
     -----------
@@ -564,16 +577,75 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
         lats_c = np.append(lats_c, lats_c[0])
     
     if geometry == "spherical":
-        X, Y = stereographic_projection(lons_c, lats_c)
+        lats_c = np.asarray(lats_c, dtype=float)
+        if np.any(lats_c > 90. - 1.e-6):
+            # The loop passes through the North Pole, so it has no side "without" it. Then
+            # inside is the smaller of the two sides: such a loop is a cell or a small
+            # region at the pole, never one that encircles the globe.
+            return _signed_area_on_left(lons_c, lats_c) > 0.
+        return not _left_side_contains(lons_c, lats_c, 0., 90.)
     elif geometry == "cartesian":
-        X, Y = lons_c, lats_c
+        return _planar_signed_area(lons_c, lats_c) < 0.
     else:
         raise ValueError("""Only "spherical" and "cartesian" geometries are currently supported.""")
 
-    signed_area = 0.
-    for i in range(X.size-1):
-        signed_area += (X[i+1]-X[i])*(Y[i+1]+Y[i])
-    return signed_area < 0.
+
+def _planar_signed_area(X, Y):
+    """Twice the signed area of the closed polygon (X, Y) in the plane, negative if counterclockwise
+    (shoelace formula)."""
+    X, Y = np.asarray(X, dtype=float), np.asarray(Y, dtype=float)
+    return np.sum((X[1:] - X[:-1]) * (Y[1:] + Y[:-1]))
+
+
+def _unit_vectors(lons, lats):
+    lon, lat = np.deg2rad(np.asarray(lons, dtype=float)), np.deg2rad(np.asarray(lats, dtype=float))
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
+
+
+def _left_side_contains(lons, lats, ref_lon, ref_lat):
+    """
+    Whether the point (ref_lon, ref_lat) is on the left of the closed loop (lons, lats), as
+    the loop is travelled.
+
+    The loop is rotated so that the reference point becomes the North Pole, then
+    projected stereographically from that pole, which sends the reference point to
+    infinity: in the plane the loop bounds the side *without* it, and the sign of that
+    bounded area says which way round the loop runs.
+    """
+    p = _unit_vectors(lons, lats)
+    ref = _unit_vectors(ref_lon, ref_lat)
+    if ref[2] < 1. - 1.e-15:
+        # A right-handed basis (e1, e2, ref), so the rotation keeps the loop's orientation.
+        e1 = np.cross([0., 0., 1.], ref)
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(ref, e1)
+        p = np.stack([p @ e1, p @ e2, p @ ref], axis=-1)
+    if np.any(p[:, 2] > 1. - 1.e-12):
+        raise ValueError(
+            f"The closed section passes through ({ref_lon}, {ref_lat}), the point used to decide "
+            "which side of it is inside. Pass `positive_in` as a cell mask instead."
+        )
+    lons_r = np.rad2deg(np.arctan2(p[:, 1], p[:, 0]))
+    lats_r = np.rad2deg(np.arcsin(np.clip(p[:, 2], -1., 1.)))
+    X, Y = stereographic_projection(lons_r, lats_r)
+    bounded_side_on_left = _planar_signed_area(X, Y) < 0.
+    return not bounded_side_on_left
+
+
+def _signed_area_on_left(lons, lats):
+    """
+    Signed area, on the unit sphere, of the closed loop's smaller side: positive when that
+    side is on the left of travel. Sums the signed solid angles of the triangles that fan
+    out from the first vertex (Van Oosterom & Strackee, 1983), so it is exact at the poles.
+    """
+    p = _unit_vectors(lons, lats)
+    a = p[0]
+    total = 0.
+    for b, c in zip(p[1:-1], p[2:]):
+        numer = np.dot(a, np.cross(b, c))
+        denom = 1. + np.dot(a, b) + np.dot(b, c) + np.dot(c, a)
+        total += 2. * np.arctan2(numer, denom)
+    return total
 
 
 def stereographic_projection(lons, lats):
