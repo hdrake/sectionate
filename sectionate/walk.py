@@ -31,7 +31,7 @@ def find_closest_corner(lon, lat, topology):
     """
     from .section import distance_on_unit_sphere
 
-    nlon, nlat, known = topology._positions()
+    nlon, nlat, known = topology.node_lon, topology.node_lat, topology.node_position_known
     usable = known & topology.node_is_stored
     if not usable.any():
         usable = known
@@ -80,7 +80,7 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
         WALK_DEVIATION_ATOL, distance_on_unit_sphere, spherical_angle,
     )
 
-    lon, lat, known = topology._positions()
+    lon, lat, known = topology.node_lon, topology.node_lat, topology.node_position_known
     plateau = topology.plateau_labels()
     if not (known[node1] and known[node2]):
         raise ValueError(
@@ -92,7 +92,7 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     lon1, lat1 = lon[node1], lat[node1]
     lon2, lat2 = lon[node2], lat[node2]
 
-    # Same metrics as ever: `progress` says whether a candidate gets us nearer the
+    # `progress` says whether a candidate gets us nearer the
     # end point, `deviation` how far it strays from the requested curve. Both are
     # symmetric in the two end points, so the path does not depend on travel
     # direction, and both are in radians so one tie tolerance suits either curve.
@@ -130,21 +130,15 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
         otherwise pick.
 
         This is a preference applied *before* the curve comparison, so it can discard
-        a candidate that lay closer to the requested curve. Measured against not
-        applying it, over 200 random sections per grid: on any grid that stores every
-        corner -- every single-tile grid, and ECCO LLC90 -- it is the identity and
-        changes nothing. On a cubed sphere, whose only un-stored corners are two
-        vertices, no path gets longer and two stray further from the curve. Only where
-        a whole seam line is un-stored, which is a same-side gluing on a staggered
-        grid, does it cost much: 12 of 200 paths get longer there. That grid could not
-        be traced at all before.
+        a candidate that lay closer to the requested curve. On a grid that stores
+        every corner (every single-tile grid, and ECCO LLC90) it changes nothing.
 
         It never empties a non-empty candidate list, so it cannot strand the walk.
         """
         keep = [m for m in candidates if stored[m]]
         return keep or candidates
 
-    members = _plateau_members(topology, plateau)
+    members = topology.plateau_members()
 
     path = [int(node1)]
     here, came_from = int(node1), -1
@@ -223,21 +217,6 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
         came_from, here = step_from, nxt
 
     return path
-
-
-def _plateau_members(topology, plateau):
-    """Nodes of each plateau, as a dict keyed by plateau label."""
-    cache = getattr(topology, "_plateau_members", None)
-    if cache is not None:
-        return cache
-    order = np.argsort(plateau, kind="stable")
-    labels = plateau[order]
-    starts = np.r_[0, np.flatnonzero(np.diff(labels)) + 1, labels.size]
-    out = {}
-    for lo, hi in zip(starts[:-1], starts[1:]):
-        out[int(labels[lo])] = [int(n) for n in order[lo:hi]]
-    topology._plateau_members = out
-    return out
 
 
 def _shortest_chain(topology, start, end, allowed):

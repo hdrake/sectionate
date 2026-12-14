@@ -211,7 +211,7 @@ def replay_walk(topology, lons, lats):
     circle"``). Returns ``(segments, path)`` where ``path`` is the stitched list of
     ``(j, i)`` corners, matching ``grid_section``.
     """
-    nlon, nlat, _known = topology._positions()
+    nlon, nlat = topology.node_lon, topology.node_lat
     segments, nodes_all = [], []
 
     for seg in range(len(lons) - 1):

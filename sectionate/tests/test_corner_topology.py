@@ -99,20 +99,6 @@ def test_doubly_periodic_grid():
 # --------------------------------------------------------------------- the fold
 
 
-def _xgcm_supports_fold():
-    try:
-        from xgcm.padding import _is_fold_padding  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-fold_only = pytest.mark.skipif(
-    not _xgcm_supports_fold(), reason="requires an xgcm with north-fold padding"
-)
-
-
-@fold_only
 @pytest.mark.parametrize("nx", [4, 6, 8, 12])
 def test_corner_pivot_fold_pairs_its_seam_row_about_two_fixed_points(nx):
     """
@@ -135,7 +121,6 @@ def test_corner_pivot_fold_pairs_its_seam_row_about_two_fixed_points(nx):
     assert len(np.unique([seam[i] for i in (0, nx // 2)])) == 2
 
 
-@fold_only
 def test_fold_identity_ignores_the_corner_coordinates():
     """
     Identity comes from the declaration, so corrupting the coordinates cannot move
@@ -303,8 +288,6 @@ def test_positions_validate_against_the_topology_without_deciding_it():
     sys.path.insert(0, os.path.dirname(__file__))
     from test_section_fold import _fold_grid
 
-    if not _xgcm_supports_fold():
-        pytest.skip("requires an xgcm with north-fold padding")
     ct = CornerTopology(_fold_grid())
     # the fold is still resolved: the seam row is glued to its own mirror
     n_pairs = (ct.Nxc - 2) // 2
@@ -321,7 +304,6 @@ _MOM6 = os.path.join(_DATA, "MOM6_global_example_sigma2_budgets_v0_0_6.nc")
 _ECCO = os.path.join(_DATA, "GRID_GEOMETRY_ECCO_V4r4_native_llc0090.nc")
 
 
-@fold_only
 @pytest.mark.skipif(not os.path.exists(_MOM6), reason="needs the MOM6 example grid")
 def test_real_tripolar_grid_matches_its_declaration():
     ds = xr.open_dataset(_MOM6)
@@ -413,13 +395,12 @@ def test_topology_build_scales_to_production_resolution():
     assert t_big / max(t_small, 1e-3) < 60.0
 
 
-@fold_only
 @pytest.mark.parametrize("pivot", ["corner", "F", "u", "center", "T", "v",
                                    {"X": "outer", "Y": "center"}, {"X": "center"}, {"Y": "outer"}])
 @pytest.mark.parametrize("seam_len", [5, 8, 91])
 def test_fold_mirror_matches_xgcm(pivot, seam_len):
     """sectionate's fold mirror is the one xgcm pads halos with, so a fold means the same thing in both.
-    (This test is the only place sectionate touches xgcm's private fold helpers.)"""
+    (This test is the only place sectionate imports xgcm's private fold helpers.)"""
     from xgcm.padding import _resolve_pivot, _seam_partner_indices
     from sectionate.topology import fold_mirror, _pivot_kind_on_seam
 

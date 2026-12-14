@@ -37,22 +37,6 @@ def _fold_grid(nx=8, ny=5, pivot="corner"):
     )
 
 
-def _xgcm_supports_fold():
-    """The bipolar-fold boundary is only available in newer xgcm (xgcm/xgcm#711)."""
-    try:
-        _fold_grid(4, 3)
-        return True
-    except Exception:
-        return False
-
-
-# Skip the whole module on xgcm releases without the bipolar-fold boundary.
-pytestmark = pytest.mark.skipif(
-    not _xgcm_supports_fold(),
-    reason="installed xgcm lacks the bipolar north-fold boundary (xgcm/xgcm#711)",
-)
-
-
 def test_fold_glues_the_seam_row_to_its_own_mirror():
     """
     A declared fold makes the top corner row the same line of points as itself
