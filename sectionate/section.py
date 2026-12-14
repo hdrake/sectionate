@@ -156,8 +156,7 @@ class GriddedSection(Section):
         if isinstance(i_c, (list, np.ndarray)) & isinstance(j_c, (list, np.ndarray)):
             self.i_c = np.asarray(i_c, dtype=np.int64)
             self.j_c = np.asarray(j_c, dtype=np.int64)
-            self.f_c = (np.zeros_like(self.i_c) if f_c is None
-                        else np.asarray(f_c, dtype=np.int64))
+            self.f_c = None if f_c is None else np.asarray(f_c, dtype=np.int64)
             self._resolve_nodes()
         else:
             self.grid_section()
@@ -172,13 +171,9 @@ class GriddedSection(Section):
         """
         from .topology import corner_topology
         ct = corner_topology(self.grid)
-        if (
-            (self.f_c < 0).any() or (self.f_c >= ct.nf).any()
-            or (self.j_c + ct.t < 0).any() or (self.j_c + ct.t >= ct.nqy).any()
-            or (self.i_c + ct.t < 0).any() or (self.i_c + ct.t >= ct.nqx).any()
-        ):
-            raise ValueError("Section contains indices that are not grid corners.")
-        self.n_c = ct.node_id[self.f_c, self.j_c + ct.t, self.i_c + ct.t]
+        self.n_c = ct.nodes_at(self.i_c, self.j_c, self.f_c)
+        if self.f_c is None:
+            self.f_c = np.zeros_like(self.i_c)
 
     def grid_section(self, **kwargs):
         """Pass this Section's coordinates to sectionate.grid_section

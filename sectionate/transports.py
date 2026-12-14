@@ -56,18 +56,12 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     j_c = np.asarray(j_c, dtype=np.int64)
     topology = corner_topology(grid)
     t = topology.t
-    faces = (np.zeros_like(i_c) if f_c is None else np.asarray(f_c, dtype=np.int64))
 
     # Which physical corner each given index denotes. Everything below is decided
     # from these, so it does not matter which of a corner's spellings the caller
     # used, nor whether a seam crossing was written with both of them or one.
-    if (
-        (faces < 0).any() or (faces >= topology.nf).any()
-        or (j_c + t < 0).any() or (j_c + t >= topology.nqy).any()
-        or (i_c + t < 0).any() or (i_c + t >= topology.nqx).any()
-    ):
-        raise ValueError("Section contains indices that are not grid corners.")
-    nodes = topology.node_id[faces, j_c + t, i_c + t]
+    nodes = topology.nodes_at(i_c, j_c, f_c)
+    faces = np.zeros_like(i_c) if f_c is None else np.asarray(f_c, dtype=np.int64)
 
     handed = topology.face_handedness
     var, vi, vj, vface, lsign, qq, xinc, yinc = [], [], [], [], [], [], [], []

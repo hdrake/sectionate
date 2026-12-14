@@ -833,6 +833,41 @@ class CornerTopology:
                     )
         return Uo, Vo
 
+    # ----------------------------------------------------------- native input
+
+    def nodes_at(self, i_c, j_c, f_c=None):
+        """
+        The node (physical corner) that each native corner index `(f_c, j_c, i_c)`
+        denotes.
+
+        `f_c` may be left out only on a single-tile grid, where every index is on
+        face 0. On a multi-tile grid the same `(j, i)` exists on every tile, so
+        guessing a face would silently read the wrong tile: it raises instead.
+        """
+        i_c = np.asarray(i_c, dtype=np.int64)
+        j_c = np.asarray(j_c, dtype=np.int64)
+        if f_c is None:
+            if not self.single_tile:
+                raise ValueError(
+                    f"This grid has {self.nf} tiles, so the section's tile index `f_c` "
+                    "is needed along with `i_c` and `j_c`: the same (j, i) exists on "
+                    "every tile. Pass the `f_c` that `grid_section` returned."
+                )
+            f_c = np.zeros_like(i_c)
+        f_c = np.asarray(f_c, dtype=np.int64)
+        J, I = j_c + self.t, i_c + self.t
+        outside = (
+            (f_c < 0) | (f_c >= self.nf) | (J < 0) | (J >= self.nqy) | (I < 0) | (I >= self.nqx)
+        )
+        if outside.any():
+            k = int(np.flatnonzero(outside)[0])
+            raise ValueError(
+                f"Section point {k}, (f, j, i) = ({int(f_c[k])}, {int(j_c[k])}, {int(i_c[k])}), "
+                f"is not a corner of this grid, whose corner indices run over f < {self.nf}, "
+                f"{-self.t} <= j < {self.nqy - self.t} and {-self.t} <= i < {self.nqx - self.t}."
+            )
+        return self.node_id[f_c, J, I]
+
     # ----------------------------------------------------------- native output
 
     def native_of(self, nodes):
