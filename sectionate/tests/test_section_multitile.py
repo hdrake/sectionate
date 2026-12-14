@@ -707,3 +707,21 @@ def test_vertical_axis_does_not_affect_multitile_topology(fixture):
     with_z = corner_topology(_with_vertical_axis(grid))
     assert np.array_equal(plain.node_id, with_z.node_id)
     assert np.array_equal(plain.node_native, with_z.node_native)
+
+
+def test_multitile_section_needs_its_tile_index():
+    """On a multi-tile grid the same (j, i) exists on every tile, so leaving out `f_c` raises instead of
+    silently reading tile 0."""
+    from sectionate.section import Section, GriddedSection
+    from sectionate.transports import uvindices_from_qindices
+    from sectionate.topology import corner_topology
+
+    grid = cubed_sphere()
+    ct = corner_topology(grid)
+    assert ct.nf > 1
+    with pytest.raises(ValueError, match="`f_c` is needed"):
+        uvindices_from_qindices(grid, [1, 2], [1, 1])
+    with pytest.raises(ValueError, match="`f_c` is needed"):
+        GriddedSection(Section("s", ([0., 1.], [0., 0.])), grid, i_c=[1, 2], j_c=[1, 1])
+    with pytest.raises(ValueError, match="is not a corner of this grid"):
+        uvindices_from_qindices(grid, [1, 2], [1, 1], f_c=[ct.nf, ct.nf])
