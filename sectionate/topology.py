@@ -37,15 +37,12 @@ has a slot even where the native arrays drop a row. `native_of` maps a slot back
 the native index that stores it, where one does.
 """
 
+from collections.abc import Mapping
+
 import numpy as np
 import xarray as xr
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
-
-try:  # xgcm >= 0.10.1
-    from xgcm.padding import _is_fold_padding, _seam_partner_indices, _resolve_pivot
-except ImportError:  # pragma: no cover - keeps `import sectionate` working
-    _is_fold_padding = _seam_partner_indices = _resolve_pivot = None
 
 from .gridutils import corner_position, get_facedim, get_geo_corners
 
@@ -97,25 +94,6 @@ class Identification:
 
     def __repr__(self):
         return f"<Identification {self.name!r}: {self.a.shape[0]} slot pairs>"
-
-
-def _seam_or_fill(padding):
-    """
-    The padding to use when a halo must contain a *real* neighbour or nothing.
-
-    Only a genuine seam supplies a neighbouring cell: a periodic wrap, a bipolar
-    fold, or a `face_connections` gluing (which `xgcm` applies regardless of this
-    value). Every other boundary is a wall and is padded with NaN, so that nothing
-    downstream mistakes a wall for a connection. In particular ``"extend"`` must not
-    survive: it *replicates* the edge cell, inventing a neighbour where there is
-    none.
-    """
-    if padding == "periodic":
-        return "periodic"
-    if _is_fold_padding is not None and _is_fold_padding(padding):
-        return padding
-    return "fill"
-
 
 
 class CornerTopology:
@@ -241,41 +219,32 @@ class CornerTopology:
         """
         The identification a declared bipolar fold makes along its seam row.
 
-        The seam row is the *high* edge of the fold axis, and it is glued to itself:
-        corner `I` is the same point as its mirror about the pole. The mirror is
-        taken straight from `xgcm`'s own fold padding, so a fold means exactly the
-        same thing here as it does when `xgcm` fills a halo across it.
+        A fold is declared in xgcm as an axis padding such as
+        ``padding={"X": "periodic", "Y": {"fold": "corner"}}``: the fold axis is the
+        one whose padding names a ``"fold"`` pivot, and the seam runs along the other
+        (periodic) axis. The seam row is the *high* edge of the fold axis, and it is
+        glued to itself: corner ``K`` along it is the same point as its mirror about
+        the pole, ``fold_mirror(K)``.
         """
         out = []
-        if _is_fold_padding is None:
-            return out
-        folds = getattr(self.grid, "_folds", None) or {}
-        for fold_axis, info in folds.items():
-            seam_axis = info["seam_axis"]
-            pivot = _resolve_pivot(info["pivot"], fold_axis, seam_axis)
-            if fold_axis == "Y" and seam_axis == "X":
+        for fold_axis, seam_axis in (("Y", "X"), ("X", "Y")):
+            if fold_axis not in self.grid.axes:
+                continue
+            padding = self.grid.axes[fold_axis].padding
+            if not (isinstance(padding, Mapping) and "fold" in padding):
+                continue
+            pivot_on_seam = _pivot_kind_on_seam(padding["fold"], seam_axis)
+            if fold_axis == "Y":
                 seam_len, fold_hi = self.nqx, self.nqy - 1
-                mk = lambda K, M: (
-                    np.stack([np.zeros_like(K), np.full_like(K, fold_hi), K], -1),
-                    np.stack([np.zeros_like(M), np.full_like(M, fold_hi), M], -1),
-                )
-            elif fold_axis == "X" and seam_axis == "Y":
+                def slots(K):
+                    return np.stack([np.zeros_like(K), np.full_like(K, fold_hi), K], -1)
+            else:
                 seam_len, fold_hi = self.nqy, self.nqx - 1
-                mk = lambda K, M: (
-                    np.stack([np.zeros_like(K), K, np.full_like(K, fold_hi)], -1),
-                    np.stack([np.zeros_like(M), M, np.full_like(M, fold_hi)], -1),
-                )
-            else:  # pragma: no cover - xgcm only builds X/Y folds
-                raise NotImplementedError(
-                    f"A fold on axis {fold_axis!r} with seam axis {seam_axis!r} is "
-                    "not supported."
-                )
-            # The lattice is 'outer' whatever the native staggering, so the mirror
-            # is the 'outer' one.
-            partner = _seam_partner_indices("outer", pivot["seam"], seam_len)
+                def slots(K):
+                    return np.stack([np.zeros_like(K), K, np.full_like(K, fold_hi)], -1)
             K = np.arange(seam_len)
-            a, b = mk(K, partner.astype(K.dtype))
-            out.append(Identification(a, b, name=f"fold {fold_axis}"))
+            mirror = fold_mirror(K, seam_len, pivot_on_seam)
+            out.append(Identification(slots(K), slots(mirror), name=f"fold {fold_axis}"))
         return out
 
     # ------------------------------------------- multi-tile seam identifications
@@ -1044,6 +1013,46 @@ def _tangential_is_forward(axis, side, axis2, side2):
 
 
 
+
+
+def fold_mirror(K, seam_len, pivot_on_seam):
+    """
+    The corner across a bipolar fold from corner `K` of the seam row.
+
+    On the 'outer' lattice the seam row has `seam_len` corner slots, the last of
+    which repeats the first (the periodic wrap), so it spans ``n = seam_len - 1``
+    cells. Mirroring about the pole sends corner ``K`` to ``(c - K) mod n``, where
+    ``c = 0`` when the pole sits on a corner along the seam (an F- or U-point pivot)
+    and ``c = 1`` when it sits on a cell centre (a T- or V-point pivot).
+
+    This is the mirror xgcm uses when it pads a halo across the fold (for the
+    'outer' position), so a fold means the same thing here as it does there; a
+    test checks the two agree.
+    """
+    c = 0 if pivot_on_seam == "edge" else 1
+    return (c - np.asarray(K)) % (seam_len - 1)
+
+
+def _pivot_kind_on_seam(pivot, seam_axis):
+    """
+    Whether a fold's pole sits on a corner ("edge") or a cell centre ("center")
+    along the seam axis, from xgcm's fold pivot declaration.
+
+    The pivot is either a name -- "corner"/"f" and "u" put the pole on a corner along
+    the seam, "center"/"t" and "v" on a cell centre -- or an explicit
+    ``{axis: position}`` mapping, in which only the seam axis' position matters.
+    """
+    if isinstance(pivot, str):
+        names = {"corner": "edge", "f": "edge", "u": "edge",
+                 "center": "center", "t": "center", "v": "center"}
+        if pivot.lower() not in names:
+            raise ValueError(
+                f"Unknown fold pivot {pivot!r}; expected one of {sorted(names)} or an "
+                "{axis: position} mapping, as xgcm accepts."
+            )
+        return names[pivot.lower()]
+    position = dict(pivot).get(seam_axis, "center")
+    return "center" if position == "center" else "edge"
 
 
 def _corner_coord_dict(grid):

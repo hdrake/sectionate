@@ -411,3 +411,21 @@ def test_topology_build_scales_to_production_resolution():
     assert t_big < 15.0, f"a quarter-degree grid took {t_big:.1f}s to resolve"
     # linear, not quadratic: 16x the slots must not cost anywhere near 16^2 the time
     assert t_big / max(t_small, 1e-3) < 60.0
+
+
+@fold_only
+@pytest.mark.parametrize("pivot", ["corner", "F", "u", "center", "T", "v",
+                                   {"X": "outer", "Y": "center"}, {"X": "center"}, {"Y": "outer"}])
+@pytest.mark.parametrize("seam_len", [5, 8, 91])
+def test_fold_mirror_matches_xgcm(pivot, seam_len):
+    """sectionate's fold mirror is the one xgcm pads halos with, so a fold means the same thing in both.
+    (This test is the only place sectionate touches xgcm's private fold helpers.)"""
+    from xgcm.padding import _resolve_pivot, _seam_partner_indices
+    from sectionate.topology import fold_mirror, _pivot_kind_on_seam
+
+    kind = _pivot_kind_on_seam(pivot, "X")
+    assert kind == _resolve_pivot(pivot, "Y", "X")["seam"]
+    K = np.arange(seam_len)
+    np.testing.assert_array_equal(
+        fold_mirror(K, seam_len, kind), _seam_partner_indices("outer", kind, seam_len)
+    )
