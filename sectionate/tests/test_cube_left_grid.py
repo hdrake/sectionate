@@ -618,18 +618,6 @@ def test_outer_reverse_gluing_matches_by_coincidence():
     assert np.isclose(abs(float(conv)), abs(p1 - p0), rtol=1e-9)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Known, pre-existing: a closed section with a corner exactly at a geographic "
-    "pole gets `positive_in` inverted. Orientation comes from the signed area of a "
-    "stereographic projection, and that projection sends one pole to infinity, so a "
-    "corner sitting on it projects to a radius that swamps the area. Not introduced "
-    "here -- it is unreachable on the base branch only because sections could not be "
-    "traced through such corners at all. Fixing it needs a decision this change does "
-    "not make: measuring the area on the sphere instead is exact at the poles but "
-    "degenerate for a section that follows a great circle (an equatorial latitude "
-    "circle encloses exactly half the sphere either way round), and choosing the "
-    "projection point per section silently redefines which cap `positive_in` means."
-))
 def test_closed_loop_with_a_polar_corner_gets_the_inward_sense_right():
     """
     A corner exactly at a geographic pole is ordinary, not exotic: it is a vertex of

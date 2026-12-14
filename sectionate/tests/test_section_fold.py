@@ -367,3 +367,63 @@ def test_degenerate_pole_column_is_crossed_deterministically():
     nodes = ct2.node_id[0, fwd[1] + ct2.t, fwd[0] + ct2.t]
     for a, b in zip(nodes[:-1], nodes[1:]):
         assert a == b or int(b) in ct2.neighbors(int(a))
+
+
+def _latlon_grid_with_random_transports(seed=0):
+    """A global 10-degree lat-lon grid ('outer' corners, periodic in X) with random,
+    divergent transports, so that which side of a section is inside changes the sign."""
+    lon_q, lat_q = np.arange(0., 361., 10.), np.arange(-80., 81., 10.)
+    lon_h, lat_h = lon_q[:-1] + 5., lat_q[:-1] + 5.
+    LONq, LATq = np.meshgrid(lon_q, lat_q)
+    LONh, LATh = np.meshgrid(lon_h, lat_h)
+    rng = np.random.default_rng(seed)
+    ds = xr.Dataset(
+        {"utest": (("yh", "xq"), rng.normal(size=(lat_h.size, lon_q.size))),
+         "vtest": (("yq", "xh"), rng.normal(size=(lat_q.size, lon_h.size)))},
+        coords={"xq": lon_q, "yq": lat_q, "xh": lon_h, "yh": lat_h,
+                "geolon_c": (("yq", "xq"), LONq), "geolat_c": (("yq", "xq"), LATq),
+                "geolon": (("yh", "xh"), LONh), "geolat": (("yh", "xh"), LATh)},
+    )
+    ds["utest"][:, -1] = ds["utest"][:, 0]          # the periodic column is one face
+    grid = xgcm.Grid(
+        ds, coords={"X": {"center": "xh", "outer": "xq"}, "Y": {"center": "yh", "outer": "yq"}},
+        padding={"X": "periodic", "Y": "fill"}, autoparse_metadata=False,
+    )
+    return grid
+
+
+@pytest.mark.parametrize("lat", [60., 20., -20., -60.])
+@pytest.mark.parametrize("eastward", [True, False])
+def test_inside_of_a_ring_is_the_side_without_the_north_pole(lat, eastward):
+    """By default a ring around the globe encloses everything south of it, in both hemispheres and
+    whichever way it runs; `positive_in=(lon, lat)` picks the other side, and both agree with a
+    cell mask, which states the inside outright."""
+    from sectionate.section import grid_section
+
+    grid = _latlon_grid_with_random_transports()
+    lons = [0., 120., 240., 360.] if eastward else [360., 240., 120., 0.]
+    i_c, j_c, f_c, _, _ = grid_section(grid, lons, [lat] * 4, curve="latitude circle")
+    south = xr.DataArray(grid._ds.geolat.values < lat, dims=("yh", "xh"))
+
+    def total(positive_in):
+        out = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="utest", vtr="vtest",
+                                   positive_in=positive_in)
+        return float(out["conv_mass_transport"].sum().values)
+
+    assert np.isclose(total(True), total(south))
+    assert np.isclose(total((0., 90.)), total(~south))
+    assert np.isclose(total((0., 90.)), -total(True))
+    assert np.isclose(total((30., -90.)), total(True))
+
+
+def test_a_point_on_the_section_or_an_open_section_cannot_say_which_side_is_inside():
+    """`positive_in=(lon, lat)` raises for a point on the section itself, and for an open section."""
+    from sectionate.section import grid_section
+
+    grid = _latlon_grid_with_random_transports()
+    i_c, j_c, f_c, _, _ = grid_section(grid, [0., 120., 240., 360.], [20.] * 4, curve="latitude circle")
+    with pytest.raises(ValueError, match="passes through"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="utest", vtr="vtest", positive_in=(120., 20.))
+    i_c, j_c, f_c, _, _ = grid_section(grid, [0., 100.], [20., 20.], curve="latitude circle")
+    with pytest.raises(ValueError, match="section is open"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="utest", vtr="vtest", positive_in=(0., 90.))
