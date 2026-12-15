@@ -43,8 +43,8 @@ changes:
 - **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each
   point's tile index (zeros on a single-tile grid). Pass it on to the transport and
   tracer functions; it is required on a multi-tile grid.
-- **Open sections use a left-of-transect sign.** For a section whose ends are far
-  apart, `positive_in=True` means positive transport to the left of the direction of
+- **Open sections use a left-of-transect sign.** For a section that does not end on the
+  corner it started from, `positive_in=True` means positive transport to the left of the direction of
   travel, from the first waypoint to the last, and a `UserWarning` says so. Some open
   sections change sign relative to 0.3.
 - **Removed functions:** `create_section`, `create_section_composite`,
@@ -55,7 +55,7 @@ changes:
   `sectionate.gridutils`, `check_symmetric` is now `check_outer` (True only for
   `"outer"` corners; see `corner_position`).
 - **Closed sections:** inside is the side of the loop that does not contain the North
-  Pole, as before, now decided exactly; `positive_in=(lon, lat)` names a point inside
+  Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)` names a point inside
   instead.
 - **Tracers:** `extract_tracer` averages the cells that really are on either side of each
   face, across periodic boundaries, folds and tile seams, and takes the one cell of a

@@ -153,10 +153,13 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     while here != node2:
         if steps > nstep_max:
             raise RuntimeError(
-                "The section walk did not reach its end point. This means the two "
-                "end points are not connected through the grid's corner graph -- "
-                "check that the grid's `face_connections` and axis boundary "
-                "conditions describe the topology you expect."
+                "The section walk did not reach its end point. Usually the shortest "
+                "way between the two waypoints leaves the domain (through a wall of a "
+                "non-periodic axis): add an intermediate waypoint that keeps the "
+                "segment inside the grid. Otherwise the end points are not connected "
+                "through the grid's corner graph -- check that the grid's "
+                "`face_connections` and axis boundary conditions describe the "
+                "topology you expect."
             )
         steps += 1
 

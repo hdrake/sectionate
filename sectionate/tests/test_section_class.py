@@ -143,3 +143,38 @@ def test_given_indices_are_used_whatever_their_container():
         GriddedSection(sec, grid, i_c=i_c)
     with pytest.raises(ValueError, match="same length"):
         GriddedSection(sec, grid, i_c=i_c, j_c=j_c[:2])
+
+
+def test_corner_axis_stays_one_to_one_and_retrace_uses_the_waypoints():
+    """Found in review: indices passed in left `lons_c` as the waypoints, and re-tracing a
+    GriddedSection traced its own corners again instead of its waypoints."""
+    from sectionate.section import Section, GriddedSection, grid_section
+    sec = Section("arc", ([0., 120.], [-40., 0.]))
+    traced = GriddedSection(sec, grid)
+    by_hand = GriddedSection(sec, grid, i_c=traced.i_c, j_c=traced.j_c)
+    np.testing.assert_array_equal(by_hand.lons_c, traced.lons_c)
+    np.testing.assert_array_equal(by_hand.lats_c, traced.lats_c)
+
+    redone = traced.grid_section(curve="latitude and great circle")
+    fresh = grid_section(grid, [0., 120.], [-40., 0.], curve="latitude and great circle")
+    for a, b in zip(redone, fresh):
+        np.testing.assert_array_equal(a, b)
+
+
+def test_joined_children_run_the_same_way_as_the_parent():
+    """Found in review: aligning a third section could reverse the joined parent without
+    reversing the children already attached."""
+    from sectionate.section import Section, join_sections
+    s1 = Section("s1", ([0, 10], [0, 0]))
+    s2 = Section("s2", ([10, 10], [0, 10]))
+    s3 = Section("s3", ([0, -5], [1, 5]))
+    joined = join_sections("j", s1, s2, s3)
+    flat = [c for child in joined.children.values() for c in child.coords]
+    assert flat == joined.coords
+
+
+def test_a_section_needs_two_waypoints():
+    import pytest
+    from sectionate.section import grid_section
+    with pytest.raises(ValueError, match="two waypoints"):
+        grid_section(grid, [10.], [0.])
