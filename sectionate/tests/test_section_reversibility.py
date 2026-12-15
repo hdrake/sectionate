@@ -60,8 +60,8 @@ def test_oblique_section_reversible_and_equal_transport():
     assert np.any(np.diff(i) != 0) and np.any(np.diff(j) != 0)
     assert len(i) >= 20
 
-    # Transport magnitude is the same regardless of traversal direction (the sign flips
-    # with the left-of-transect normal for an open section).
+    # Reversing the traversal swaps left and right, so the open-section (left-of-transect)
+    # transport through the same faces is exactly negated.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # open-section UserWarning
         c_fwd = convergent_transport(
@@ -70,7 +70,8 @@ def test_oblique_section_reversible_and_equal_transport():
         c_rev = convergent_transport(
             grid, i[::-1], j[::-1], utr="u", vtr="v", geometry="cartesian"
         )["conv_mass_transport"].sum().values
-    assert np.isclose(abs(c_fwd), abs(c_rev), rtol=1e-12)
+    assert abs(c_fwd) > 1.                   # non-trivial, so the sign is pinned
+    assert np.isclose(c_rev, -c_fwd, rtol=1e-12)
 
 
 def test_steep_and_shallow_oblique_sections_reversible():

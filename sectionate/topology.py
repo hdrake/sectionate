@@ -267,6 +267,13 @@ class CornerTopology:
                 seam_len, fold_hi = self.nqy, self.nqx - 1
                 def slots(K, row):
                     return np.stack([np.zeros_like(K), K, np.full_like(K, row)], -1)
+            if (seam_len - 1) % 2:
+                # The fold pairs each column with its mirror about two poles half a
+                # circle apart, which needs an even number of cells along the seam.
+                raise ValueError(
+                    f"A bipolar fold on {fold_axis} needs an even number of cells along "
+                    f"its seam ({seam_axis}), but this grid has {seam_len - 1}."
+                )
             K = np.arange(seam_len)
             mirror = fold_mirror(K, seam_len, pivot_on_seam)
             # Where the pole sits on a corner row (F or V pivot), that top corner row is

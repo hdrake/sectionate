@@ -23,8 +23,9 @@ def _latlon_grid(vertical_axis=False):
         "xh": np.arange(nx) + 0.5, "yh": np.arange(ny) + 0.5,
         "geolon_c": (("yq", "xq"), lon.astype(float)),
         "geolat_c": (("yq", "xq"), lat.astype(float)),
-        "geolon": (("yh", "xh"), lon.astype(float)),
-        "geolat": (("yh", "xh"), lat.astype(float)),
+        # 'right' staggering: corner (j, i) is the north-east corner of cell (j, i).
+        "geolon": (("yh", "xh"), lon - 0.5),
+        "geolat": (("yh", "xh"), lat - 0.5),
     })
     coords = {"X": {"center": "xh", "right": "xq"}, "Y": {"center": "yh", "right": "yq"}}
     if vertical_axis:
@@ -90,6 +91,14 @@ def test_horizontal_fields_on_grid_with_vertical_axis():
         np.testing.assert_array_equal(a, b)
     conv3, tracer3 = outputs(with_z, 3)
     assert conv3.shape[0] == 2 and tracer3.shape[0] == 2
+    # Each layer of the 3D result is the 2D result for that layer's fields.
+    for k in range(2):
+        layer = _latlon_grid()
+        layer._ds = layer._ds.assign({
+            f"{n}2": (fields[f"{n}3"][0][1:], fields[f"{n}3"][1][k]) for n in "uvT"})
+        conv2, tracer2 = outputs(layer, 2)
+        np.testing.assert_array_equal(conv3[k], conv2)
+        np.testing.assert_array_equal(tracer3[k], tracer2)
 
 
 def test_open_or_closed_is_decided_by_corner_not_by_stored_coordinates():
@@ -123,6 +132,54 @@ def test_distance_on_unit_sphere():
     assert np.isclose(d, np.pi/2, atol=1.e-14)
     d = distance_on_unit_sphere(180, 45, 180, 0, R=1.)
     assert np.isclose(d, np.pi/4, atol=1.e-14)
+
+
+def _xyz(lon, lat):
+    lon, lat = np.deg2rad(lon), np.deg2rad(lat)
+    return np.stack([np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon), np.sin(lat)], -1)
+
+
+@pytest.mark.parametrize("method", [None, "vincenty", "haversine", "law of cosines"])
+def test_distance_on_unit_sphere_random_pairs(method):
+    """Random pairs against the arc from the 3D chord between the two unit vectors,
+    2 arcsin(|p - q| / 2) -- a formula none of the methods uses."""
+    from sectionate.section import distance_on_unit_sphere
+    rng = np.random.default_rng(0)
+    lon1, lon2 = rng.uniform(-360., 360., (2, 2000))
+    lat1, lat2 = np.rad2deg(np.arcsin(rng.uniform(-1., 1., (2, 2000))))
+    want = 2*np.arcsin(np.linalg.norm(_xyz(lon1, lat1) - _xyz(lon2, lat2), axis=-1)/2)
+    kw = {} if method is None else {"method": method}
+    # arccos loses precision near 0 and pi; the others are good to round-off
+    tol = 1e-7 if method == "law of cosines" else 1e-12
+    np.testing.assert_allclose(distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=1., **kw),
+                               want, rtol=0, atol=tol)
+    np.testing.assert_allclose(distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=6.371e6, **kw),
+                               6.371e6*want, rtol=0, atol=6.371e6*tol)
+
+
+def test_spherical_angle():
+    """Known angles, then random triangles against the difference of the initial
+    bearings of A->B and A->C (computed independently, from the tangent plane at A)."""
+    from sectionate.section import spherical_angle
+    assert np.isclose(spherical_angle(0., 0., 10., 0., 0., 10.), np.pi/2)     # east vs north
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 90., 0.), np.pi/2)     # octant, at the pole
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 45., 0.), np.pi/4)     # meridians 45 apart
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 180., 10.), np.pi)     # opposite meridians
+    assert np.isclose(spherical_angle(10., 0., 20., 0., 0., 0.), np.pi)       # straight on, both ways
+    assert spherical_angle(10., 0., 20., 0., 30., 0.) == pytest.approx(0., abs=1e-6)  # same way (law of cosines: ~1e-8)
+    assert spherical_angle(5., 5., 5., 5., 30., 0.) == 0.                     # degenerate arc
+
+    rng = np.random.default_rng(1)
+    for _ in range(500):
+        lonA, lonB, lonC = rng.uniform(-180., 180., 3)
+        latA, latB, latC = np.rad2deg(np.arcsin(rng.uniform(-0.95, 0.95, 3)))
+        A, B, C = _xyz(lonA, latA), _xyz(lonB, latB), _xyz(lonC, latC)
+        tB, tC = B - A*(A @ B), C - A*(A @ C)                 # tangents at A towards B, C
+        if min(np.linalg.norm(tB), np.linalg.norm(tC)) < 1e-3:
+            continue                                          # B or C (anti)podal to A
+        want = np.arccos(np.clip(tB @ tC/np.linalg.norm(tB)/np.linalg.norm(tC), -1., 1.))
+        got = spherical_angle(lonA, latA, lonB, latB, lonC, latC)
+        assert got == pytest.approx(want, abs=1e-7)
 
 
 def test_find_closest_grid_point():
@@ -197,6 +254,45 @@ def test_crossing_the_periodic_seam_emits_one_face_per_cell_crossed():
     # `q` says which corner step each face came from, and skips exactly the hand-off
     skipped = sorted(set(range(len(i) - 1)) - set(uv["q"].tolist()))
     assert skipped == [k for k in range(len(i) - 1) if nodes[k] == nodes[k + 1]]
+
+
+def test_crossing_the_periodic_seam_against_geography():
+    """
+    The same seam crossing, checked without the corner topology: the faces are the
+    distinct one-degree edges between geographically distinct consecutive corners (ten
+    from 355E to 5E), and the transport through them is the northward v summed over
+    the ten cells north of the 0N corner row they bound -- the cell whose east edge is
+    at longitude L being column L mod 360 on this 'right' grid -- positive to the left
+    of eastward travel and negative heading west.
+    """
+    import warnings
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    rng = np.random.default_rng(1)
+    v = rng.standard_normal((ny, nx))
+    grid._ds["u"] = (("yh", "xq"), rng.standard_normal((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), v)
+    i, j, f, lons, lats = grid_section(grid, [355., 5.], [0., 0.])
+    assert np.all(lats == 0.)
+    steps = [(a % 360., b % 360.) for a, b in zip(lons[:-1], lons[1:]) if a % 360. != b % 360.]
+    edges = {tuple(sorted(st)) for st in steps}
+    assert len(edges) == len(steps) == 10                       # no edge counted twice
+    assert all(min(abs(a - b), 360. - abs(a - b)) == 1. for a, b in steps)
+
+    row = int(np.flatnonzero(lat[:, 0] == 0.)[0])               # the 0N corner row
+    east_edges = [int(round(max(a, b) if abs(a - b) == 1. else 0.)) % 360 for a, b in edges]
+    want = v[row, east_edges].sum()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                         # open section
+        out = convergent_transport(grid, i, j, f_c=f, utr="u", vtr="v")
+        back = convergent_transport(grid, i[::-1], j[::-1], f_c=f[::-1], utr="u", vtr="v")
+    assert out["conv_mass_transport"].size == 10
+    assert set(out["dir"].values) == {"V"}
+    assert float(out["conv_mass_transport"].sum()) == pytest.approx(want, abs=1e-12)
+    assert float(back["conv_mass_transport"].sum()) == pytest.approx(-want, abs=1e-12)
 
 
 # ---------------------------------------------------------------------------
@@ -351,5 +447,29 @@ def test_positive_in_is_a_bool_a_point_or_a_mask():
     as_tuple = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=(35., -5.))
     as_list = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=[35., -5.])
     np.testing.assert_array_equal(as_tuple["conv_mass_transport"], as_list["conv_mass_transport"])
+
+    # Every way of naming the same inside gives the same answer, and naming the outside
+    # negates it -- on a random field, so a sign error on any face shows. The mask is
+    # the cells whose centres (half a degree south-west of the corner they share an
+    # index with, on this 'right' grid) fall inside the traced corner path.
+    from test_mask_positive_in import point_in_polygon
+    rng = np.random.default_rng(4)
+    grid._ds["u"] = (("yh", "xq"), rng.standard_normal((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), rng.standard_normal((ny, nx)))
+    _, _, _, lons_c, lats_c = grid_section(grid, [10., 40., 40., 10.], [-10., -10., 20., -10.])
+    inside = point_in_polygon(lon - 0.5, lat - 0.5, np.asarray(lons_c), np.asarray(lats_c))
+    assert 300 < inside.sum() < 500                              # about the triangle's 450 cells
+    mask = xr.DataArray(inside, dims=("yh", "xh"))
+
+    def conv(positive_in):
+        return convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v",
+                                    positive_in=positive_in)["conv_mass_transport"].values
+
+    into = conv(True)
+    assert abs(into.sum()) > 1.
+    for same in [(35., -5.), [35., -5.], mask, mask.values]:
+        np.testing.assert_array_equal(conv(same), into)
+    for other in [False, (200., 50.), ~mask]:
+        np.testing.assert_array_equal(conv(other), -into)
     with pytest.raises(TypeError, match="positive_in"):
         convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in="False")
