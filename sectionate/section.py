@@ -3,11 +3,6 @@ import xarray as xr
 
 from .gridutils import get_geo_corners, get_facedim
 
-# Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
-# (radians, for both curve types) are treated as tied and broken deterministically by
-# index, so the path is independent of platform and of travel direction.
-WALK_DEVIATION_ATOL = 1.e-9
-
 # The three curves a section can be asked to follow. "latitude and great circle" is not a
 # curve in its own right: it resolves, segment by segment, to one of the other two (see
 # `_segment_curve`). `grid_section` documents what each one means.
@@ -135,6 +130,8 @@ class GriddedSection(Section):
     -----------------
     i_c [list or np.ndarray] -- x corner indices
     j_c [list or np.ndarray] -- y corner indices
+    f_c [list or np.ndarray] -- tile (face) index of each corner; required on a
+        multi-tile grid when i_c and j_c are given. Pass what `grid_section` returned.
 
     Returns
     -------
@@ -171,11 +168,8 @@ class GriddedSection(Section):
             self.f_c = np.zeros_like(self.i_c)
 
     def grid_section(self, **kwargs):
-        """Pass this Section's coordinates to sectionate.grid_section
-
-        Arguments
-        ---------
-        grid
+        """Pass this Section's coordinates to sectionate.grid_section, on this
+        GriddedSection's grid, and store the result.
 
         Keyword Arguments
         -----------------
@@ -483,7 +477,11 @@ def _check_segment_span(lon1, lat1, lon2, lat2, curve):
 def find_closest_grid_point(lon, lat, gridlon, gridlat):
     """
     Find integer indices of closest grid point in grid of coordinates
-    (gridlon, gridlat), for a given point (lon, at).
+    (gridlon, gridlat), for a given point (lon, lat).
+
+    A standalone helper for plain coordinate arrays. `grid_section` does not use it:
+    it snaps waypoints to corners with `sectionate.walk.find_closest_corner`, which
+    works on the grid's corner topology and so also on multi-tile grids.
 
     PARAMETERS:
     -----------

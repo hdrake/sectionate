@@ -92,6 +92,21 @@ def test_horizontal_fields_on_grid_with_vertical_axis():
     assert conv3.shape[0] == 2 and tracer3.shape[0] == 2
 
 
+def test_open_or_closed_is_decided_by_corner_not_by_stored_coordinates():
+    """Found in review: on a 'right' grid the corner row j_c = -1 is real but not stored, and
+    reading its coordinates with a plain `isel(-1)` wrapped to the last row, so this open
+    meridional section looked closed and got no warning."""
+    from sectionate.transports import convergent_transport
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    j_c = np.arange(-1, ny)
+    i_c = np.full_like(j_c, 1)
+    with pytest.warns(UserWarning, match="section is open"):
+        convergent_transport(grid, i_c, j_c, utr="u", vtr="v")
+
+
 def test_distance_on_unit_sphere():
     from sectionate.section import distance_on_unit_sphere
 

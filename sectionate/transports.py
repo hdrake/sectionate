@@ -4,15 +4,16 @@ import xarray as xr
 import dask
 
 from .gridutils import (
-    corner_offset, coord_dict, get_geo_corners, get_facedim,
+    corner_offset, coord_dict, get_facedim,
 )
 from .section import distance_on_unit_sphere
 
 
 def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     """
-    Find the `grid` indices of the N-1 velocity points defined by the consecutive indices of
-    N vorticity points, automatically reading the vorticity corner position from `grid`
+    Find the `grid` indices of the velocity points defined by the consecutive indices of
+    N vorticity points -- at most N-1 of them, one per step between distinct corners (a seam
+    crossing written with both spellings of one corner gives none; see "q") -- automatically reading the vorticity corner position from `grid`
     metadata ('outer', 'right', or 'left'; see `gridutils.corner_offset`).
 
     PARAMETERS:
@@ -34,8 +35,10 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
           - "var" : "U" if corresponding to "X"-direction velocity (usually nominally zonal), "V" otherwise
           - "i" : "X"-dimension index of appropriate "U" or "V" velocity
           - "j" : "Y"-dimension index of appropriate "U" or "V" velocity
-          - "Yinc" : True if point was passed through while going in positive "j"-index direction
-          - "Xinc" : True if point was passed through while going in positive "i"-index direction
+          - "Yinc" : True if the step runs in the positive "j"-index direction
+          - "Xinc" : True if the step runs in the positive "i"-index direction
+            (both in the index frame of the face that stores the velocity, which on a
+            rotated tile is not the frame of the corner the step starts from)
           - "face" : tile (face) index of the velocity point (only when `f_c` is given)
           - "Lsign" : +1 if the velocity's positive direction points left of the section's
             direction of travel, else -1 (consistent across rotated tile seams)
@@ -136,8 +139,10 @@ def uvcoords_from_uvindices(grid, uvindices):
           - "var" : "U" if corresponding to "X"-direction velocity (usually nominally zonal), "V" otherwise
           - "i" : "X"-dimension index of appropriate "U" or "V" velocity
           - "j" : "Y"-dimension index of appropriate "U" or "V" velocity
-          - "Yinc" : True if point was passed through while going in positive "j"-index direction
-          - "Xinc" : True if point was passed through while going in positive "i"-index direction
+          - "Yinc" : True if the step runs in the positive "j"-index direction
+          - "Xinc" : True if the step runs in the positive "i"-index direction
+            (both in the index frame of the face that stores the velocity, which on a
+            rotated tile is not the frame of the corner the step starts from)
 
     RETURNS:
     --------
@@ -241,12 +246,13 @@ def uvcoords_from_qindices(grid, i_c, j_c, f_c=None):
     -----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables
-    i_c: int
+    i_c: array of int
         vorticity point indices along "X" dimension
-    j_c: int
+    j_c: array of int
         vorticity point indices along "Y" dimension
-    f_c: int or None
-        Face indices of the vorticity points for multi-tile grids; None for single-tile grids.
+    f_c: array of int or None
+        Tile (face) indices of the vorticity points; required on a multi-tile grid. Pass
+        what `grid_section` returned.
 
     RETURNS:
     --------
@@ -319,9 +325,9 @@ def convergent_transport(
     -----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables. Must include variables "utr" and "vtr" (see kwargs).
-    i_c: int
+    i_c: array of int
         Vorticity point indices along "X" dimension.
-    j_c: int
+    j_c: array of int
         Vorticity point indices along "Y" dimension.
     f_c: array-like or None
         Vorticity point face (tile) indices, required on multi-tile grids (those with
@@ -414,23 +420,16 @@ def convergent_transport(
     else:
         if (geometry == "cartesian") and (grid.axes["X"].padding == "periodic"):
             raise ValueError("Periodic cartesian domains are not yet supported!")
-        coords = coord_dict(grid)
-        geo_corners = get_geo_corners(grid)
-        # corner-grid selection is over all N corners ("pt"); the face varies per corner.
-        corner_fsel = (
-            {facedim: xr.DataArray(np.asarray(f_c), dims=("pt",))}
-            if facedim is not None else {}
-        )
-        idx = {
-            coords["X"]["corner"]:xr.DataArray(i_c, dims=("pt",)),
-            coords["Y"]["corner"]:xr.DataArray(j_c, dims=("pt",)),
-            **corner_fsel
-        }
-        lons_q = geo_corners["X"].isel(idx).values
-        lats_q = geo_corners["Y"].isel(idx).values
-        section_is_open = (
-            distance_on_unit_sphere(lons_q[0], lats_q[0], lons_q[-1], lats_q[-1]) > 10.
-        )
+        # Closed means the section ends on the corner it started from, as the grid's
+        # topology says, not as its stored coordinates happen to put it: two distinct
+        # corners can share a position (a tripolar cap's singular meridian), and a seam
+        # corner has several index spellings.
+        from .topology import corner_topology
+        topology = corner_topology(grid)
+        nodes = topology.nodes_at(i_c, j_c, f_c)
+        section_is_open = nodes[0] != nodes[-1]
+        lons_q = topology.node_lon[nodes]
+        lats_q = topology.node_lat[nodes]
         if section_is_open and inside_point is not None:
             raise ValueError(
                 "`positive_in` was given as a point inside the region, but this section is open "
@@ -720,8 +719,9 @@ def is_mask_inside(mask, grid, sect, idx=0):
     -----------
     mask : xr.DataArray
     grid : xgcm.Grid
-    sect : dict
-        Dictionary of uvindices (see `sectionate.transports.uvindices_from_qindices`).
+    sect : xr.Dataset
+        The section's velocity faces, as built in `convergent_transport` (variables "var",
+        "i", "j", "Lsign", and "face" on a multi-tile grid).
 
     RETURNS:
     --------

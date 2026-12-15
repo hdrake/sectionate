@@ -14,6 +14,11 @@ rather than a step of the algorithm.
 
 import numpy as np
 
+# Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
+# (radians, for both curve types) are treated as tied and broken deterministically by
+# index, so the path is independent of platform and of travel direction.
+WALK_DEVIATION_ATOL = 1.e-9
+
 
 def find_closest_corner(lon, lat, topology):
     """
@@ -76,9 +81,7 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     list of int
         Corner nodes from `node1` to `node2` inclusive, each adjacent to the next.
     """
-    from .section import (
-        WALK_DEVIATION_ATOL, distance_on_unit_sphere, spherical_angle,
-    )
+    from .section import distance_on_unit_sphere, spherical_angle
 
     lon, lat, known = topology.node_lon, topology.node_lat, topology.node_position_known
     plateau = topology.plateau_labels()
