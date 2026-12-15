@@ -330,9 +330,8 @@ def convergent_transport(
     j_c: array of int
         Vorticity point indices along "Y" dimension.
     f_c: array-like or None
-        Vorticity point face (tile) indices, required on multi-tile grids (those with
-        `face_connections`) and returned by `grid_section` for them; leave as None for
-        single-tile grids.
+        Vorticity point face (tile) indices; required on multi-tile grids (those with
+        `face_connections`). Pass what `grid_section` returned.
     utr: str
         Name of "X"-direction tracer transport
     vtr: str
@@ -370,7 +369,7 @@ def convergent_transport(
 
     RETURNS:
     --------
-    dsout : xr.DataArray
+    dsout : xr.Dataset
         Contains the calculated normal transport and the coordinates of the contributing velocity points (`lon`, `lat`),
         as well as some useful metadata, such as whether each point corresponds to a "U" or "V" velocity and whether
         the sign of the transport had to be flipped to make it point inwards.
@@ -415,6 +414,8 @@ def convergent_transport(
     if geometry not in ("spherical", "cartesian"):
         raise ValueError('`geometry` must be "spherical" or "cartesian".')
     mask_types = (np.ndarray, dask.array.Array, xr.DataArray)
+    # As the caller asked, for the output's metadata (a mask is recorded as "mask").
+    positive_in_requested = "mask" if isinstance(positive_in, mask_types) else str(positive_in)
     inside_point = None
     if isinstance(positive_in, tuple):
         if len(positive_in) != 2:
@@ -531,7 +532,7 @@ def convergent_transport(
     })
     dsout[outname].attrs = {**dsout[outname].attrs, **{
         "orient_fact":orient_fact,
-        "positive_in":positive_in,
+        "positive_in":positive_in_requested,
     }}
 
     # The layer (cell-center) coordinate arrived with `utr`/`vtr`; its interface
@@ -617,9 +618,9 @@ def _closed_loop(lons, lats):
 
 
 def _planar_left_side_contains(X, Y, x, y):
-    """Whether the point (x, y) is on the left of the closed polygon (X, Y) in the plane: its
-    winding number around the point is +1 (counterclockwise round it) or, if the point is
-    outside, the polygon runs clockwise, so its left is the unbounded side."""
+    """Whether the point (x, y) is on the left of the closed polygon (X, Y) in the plane:
+    True if the polygon winds counterclockwise around the point, or, when the point is
+    outside it, if the polygon runs clockwise, so that its left is the unbounded side."""
     X, Y = np.asarray(X, dtype=float) - x, np.asarray(Y, dtype=float) - y
     angles = np.arctan2(Y, X)
     winding = int(np.round(np.sum(np.angle(np.exp(1j * np.diff(angles)))) / (2 * np.pi)))

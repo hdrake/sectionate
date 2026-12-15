@@ -156,6 +156,7 @@ class GriddedSection(Section):
             if len(sizes) != 1:
                 raise ValueError("`i_c`, `j_c` and `f_c` must have the same length.")
             self._resolve_nodes()
+            self.lons_c, self.lats_c = _corner_lonlat(self.grid, self.i_c, self.j_c, self.f_c, self.n_c)
         else:
             self.grid_section()
 
@@ -181,12 +182,10 @@ class GriddedSection(Section):
         -----------------
         **kwargs passed directly to sectionate.grid_section
         """
-        out = grid_section(
-            self.grid,
-            self.lons_c,
-            self.lats_c,
-            **kwargs
-        )
+        # Trace from the waypoints, not from `lons_c`/`lats_c`, which after a first trace
+        # hold the gridded corners.
+        lons, lats = lonlat_from_coords(self.coords)
+        out = grid_section(self.grid, lons, lats, **kwargs)
         self.i_c, self.j_c, self.f_c, self.lons_c, self.lats_c = out
         self._resolve_nodes()
         return out
@@ -257,9 +256,19 @@ def join_sections(name, *sections, **kwargs):
                     extend=extend
                 )
 
+            reversed_so_far = (
+                align and section.coords != section.coords[::-1]
+                and align_coords(section.coords, s.coords)[0] == section.coords[::-1]
+            )
+            if i > 1 and reversed_so_far:
+                # Aligning reversed the joined section so far; reverse its children with it,
+                # so every child keeps running the same way as the parent.
+                for child in section.children.values():
+                    child.update_coords(child.coords[::-1])
+                section.children = dict(reversed(list(section.children.items())))
             s.update_coords(coords2)
             section.update_coords(coords1 + coords2)
-            
+
             if i == 1:
                 sections[0].update_coords(coords1)
                 section.children[sections[0].name] = sections[0]
@@ -273,8 +282,9 @@ def grid_section(grid, lons, lats, curve="great circle", **removed):
     between consecutive points defined by (lons, lats).
 
     The grid topology is inferred entirely from the `grid` metadata: each axis' `padding`
-    condition ("periodic" wraps, otherwise clip) for single-tile grids, and `face_connections`
-    for multi-tile grids (e.g. the lat-lon-cap or cubed-sphere).
+    ("periodic" wraps; {"fold": "corner"} or {"fold": "center"} is a tripolar fold with an
+    F- or T-point pivot, as in MOM6; anything else is a wall), and `face_connections` for
+    multi-tile grids (e.g. the lat-lon-cap or cubed-sphere).
 
     Parameters
     ----------
@@ -335,6 +345,8 @@ def grid_section(grid, lons, lats, curve="great circle", **removed):
 
     if len(lons) != len(lats):
         raise ValueError("lons and lats should have the same length")
+    if len(lons) < 2:
+        raise ValueError("A section needs at least two waypoints.")
 
     nodes = []
     for k in range(len(lons) - 1):
@@ -363,6 +375,26 @@ def grid_section(grid, lons, lats, curve="great circle", **removed):
         lons_c, lats_c = glon[f_c, j_c, i_c], glat[f_c, j_c, i_c]
 
     return i_c, j_c, f_c, lons_c, lats_c
+
+
+def _corner_lonlat(grid, i_c, j_c, f_c, n_c):
+    """Coordinates of the corners (f_c, j_c, i_c): as stored where the arrays hold that
+    index (so a seam's spelling keeps its own longitude, as `grid_section` reports it),
+    and from the corner topology for a corner the arrays leave out."""
+    from .topology import corner_topology
+    topology = corner_topology(grid)
+    geo = get_geo_corners(grid)
+    glon, glat = geo["X"].values, geo["Y"].values
+    lons = np.asarray(topology.node_lon[n_c], dtype=float).copy()
+    lats = np.asarray(topology.node_lat[n_c], dtype=float).copy()
+    ny, nx = glon.shape[-2:]
+    stored = (j_c >= 0) & (j_c < ny) & (i_c >= 0) & (i_c < nx)
+    if glon.ndim == 2:
+        lons[stored], lats[stored] = glon[j_c[stored], i_c[stored]], glat[j_c[stored], i_c[stored]]
+    else:
+        idx = (f_c[stored], j_c[stored], i_c[stored])
+        lons[stored], lats[stored] = glon[idx], glat[idx]
+    return lons, lats
 
 
 def _check_supported_topology(grid):
