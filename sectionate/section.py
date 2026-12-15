@@ -158,30 +158,36 @@ def join_sections(name, *sections, **kwargs):
     """
     Joins child Sections together to create a parent Section.
 
-    Arguments
-    ---------
-    name [str] -- name of the parent section
-    *sections [Section] -- the sequence of child sections to be joined
-
-    Keyword Arguments
-    -----------------
-    align [bool (Default : True)] -- reverse sections as needed to minimize
-        the distance between end/start points of consecutive sections
+    Parameters
+    ----------
+    name : str
+        name of the parent section
+    *sections : Section
+        the sequence of child sections to be joined
+    align : bool, default True
+        reverse sections as needed to minimize the distance between end/start
+        points of consecutive sections
 
     Returns
     -------
-    instance of Section
+    Section
 
-    Example
-    -------
+    Examples
+    --------
     >>> section1 = sec.Section("section1", ([0., 100.], [0., 0.]))
     >>> section2 = sec.Section("section2", ([100., 200.], [0., 0.]))
     >>> section = sec.join_sections("section", section1, section2)
     >>> section
     Section(section, [(0.0, 0.0), (100.0, 0.0), (100.0, 0.0), (200.0, 0.0)])
- Children:
-  - Section(section1, [(0.0, 0.0), (100.0, 0.0)])
-  - Section(section2, [(100.0, 0.0), (200.0, 0.0)])
+    attributes:
+      name
+      coords
+      lons_c
+      lats_c
+      parent
+      children:
+        - Section(section1, [(0.0, 0.0), (100.0, 0.0)])
+        - Section(section2, [(100.0, 0.0), (200.0, 0.0)])
     """
     if type(name) is not str:
         raise ValueError("first argument (name) must be a str.")
@@ -259,9 +265,8 @@ def create_section_composite(
     Compute composite section along velocity faces, as defined by coordinates of vorticity points (gridlon, gridlat),
     that most closely approximates geodesic paths between consecutive points defined by (lons, lats).
 
-    PARAMETERS:
-    -----------
-
+    Parameters
+    ----------
     gridlon: np.ndarray
         2d array of longitude (with dimensions ("Y", "X")), in degrees
     gridlat: np.ndarray
@@ -277,9 +282,8 @@ def create_section_composite(
     topology: str
         Default: "latlon". Currently only supports the following options: ["latlon", "cartesian", "MOM-tripolar"].
 
-    RETURNS:
+    Returns
     -------
-
     i_c, j_c, lons_c, lats_c: `np.ndarray` of types (int, int, float, float) 
         (i_c, j_c) correspond to indices of vorticity points that define velocity faces.
         (lons_c, lats_c) are the corresponding longitude and latitudes.
@@ -323,9 +327,8 @@ def create_section(gridlon, gridlat, lonstart, latstart, lonend, latend, symmetr
     Compute a section segment along velocity faces, as defined by coordinates of vorticity points (gridlon, gridlat),
     that most closely approximates the geodesic path between points (lonstart, latstart) and (lonend, latend).
 
-    PARAMETERS:
-    -----------
-
+    Parameters
+    ----------
     gridlon: np.ndarray
         2d array of longitude (with dimensions ("Y", "X")), in degrees
     gridlat: np.ndarray
@@ -345,9 +348,8 @@ def create_section(gridlon, gridlat, lonstart, latstart, lonend, latend, symmetr
     topology: str
         Default: "latlon". Currently only supports the following options: ["latlon", "cartesian", "MOM-tripolar"].
 
-    RETURNS:
+    Returns
     -------
-
     i_c, j_c, lons_c, lats_c: `np.ndarray` of types (int, int, float, float) 
         (i_c, j_c) correspond to indices of vorticity points that define velocity faces.
         (lons_c, lats_c) are the corresponding longitude and latitudes.
@@ -379,9 +381,8 @@ def infer_grid_path_from_geo(lonstart, latstart, lonend, latend, gridlon, gridla
     Find the grid indices (and coordinates) of vorticity points that most closely approximates
     the geodesic path between points (lonstart, latstart) and (lonend, latend).
 
-    PARAMETERS:
-    -----------
-
+    Parameters
+    ----------
     lonstart: float
         longitude of section starting point, in degrees
     latstart: float
@@ -399,9 +400,8 @@ def infer_grid_path_from_geo(lonstart, latstart, lonend, latend, gridlon, gridla
     topology: str
         Default: "latlon". Currently only supports the following options: ["latlon", "cartesian", "MOM-tripolar"].
 
-    RETURNS:
+    Returns
     -------
-
     i_c, j_c, lons_c, lats_c: `np.ndarray` of types (int, int, float, float) 
         (i_c, j_c) correspond to indices of vorticity points that define velocity faces.
         (lons_c, lats_c) are the corresponding longitude and latitudes.
@@ -439,9 +439,8 @@ def infer_grid_path(i1, j1, i2, j2, gridlon, gridlat, boundary={"X":"periodic", 
     the geodesic path between points (gridlon[j1,i1], gridlat[j1,i1]) and
     (gridlon[j2,i2], gridlat[j2,i2]).
 
-    PARAMETERS:
-    -----------
-
+    Parameters
+    ----------
     i1: integer
         i-coord of point1
     j1: integer
@@ -461,9 +460,8 @@ def infer_grid_path(i1, j1, i2, j2, gridlon, gridlat, boundary={"X":"periodic", 
         For "MOM-tripolar", the top row of (gridlon, gridlat) is the tripolar fold; which point on the other side
         of the fold each top-row point coincides with is read from the coordinates (see `fold_partner_offset`).
 
-    RETURNS:
+    Returns
     -------
-
     i_c_seg, j_c_seg: list of int
         list of (i,j) pairs bounded by (i1, j1) and (i2, j2). Where the path crosses the tripolar fold, the
         crossing point appears twice in a row, once with its index on each side of the fold.
@@ -642,15 +640,15 @@ def fold_partner_offset(gridlon, gridlat):
     symmetric grid (as passed here, without its repeated periodic column) and `s = -2` for a non-symmetric
     grid (MOM6 non-symmetric, MOM5).
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     gridlon: np.ndarray
         2d array of vorticity-point longitude, in degrees
     gridlat: np.ndarray
         2d array of vorticity-point latitude, in degrees
 
-    RETURNS:
-    --------
+    Returns
+    -------
     s : int
     """
     lon, lat = np.asarray(gridlon)[-1], np.asarray(gridlat)[-1]
@@ -676,16 +674,15 @@ def find_closest_grid_point(lon, lat, gridlon, gridlat):
     Find integer indices of closest grid point in grid of coordinates
     (gridlon, gridlat), for a given point (lon, at).
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
         lon (float): longitude of point to find, in degrees
         lat (float): latitude of point to find, in degrees
         gridlon (numpy.ndarray): grid longitudes, in degrees
         gridlat (numpy.ndarray): grid latitudes, in degrees
 
-    RETURNS:
-    --------
-
+    Returns
+    -------
     iclose, jclose: integer
         grid indices for geographical point of interest
     """
@@ -702,8 +699,8 @@ def distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=6.371e6, method="vincenty"
     """
     Calculate geodesic arc distance between points (lon1, lat1) and (lon2, lat2).
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
         lon1 : float
             Start longitude(s), in degrees
         lat1 : float
@@ -721,9 +718,8 @@ def distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=6.371e6, method="vincenty"
             vanishingly small (but crucially non-zero) errors; such as that the distance between (0., 0.)
             and (360., 0.) is 1.e-16 meters when it should be identically zero.
 
-    RETURNS:
-    --------
-
+    Returns
+    -------
     dist : float
         Geodesic distance between points (lon1, lat1) and (lon2, lat2).
     """
@@ -762,8 +758,8 @@ def spherical_angle(lonA, latA, lonB, latB, lonC, latC):
     Calculate the spherical triangle angle alpha between geodesic arcs AB and AC defined by
     [(lonA, latA), (lonB, latB)] and [(lonA, latA), (lonC, latC)], respectively.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
         lonA : float
             Longitude of point A, in degrees
         latA : float
@@ -777,9 +773,8 @@ def spherical_angle(lonA, latA, lonB, latB, lonC, latC):
         latC : float
             Latitude of point C, in degrees
 
-    RETURNS:
-    --------
-
+    Returns
+    -------
     angle : float
         Spherical absolute value of triangle angle alpha, in radians.
     """

@@ -53,8 +53,8 @@ def uvindices_from_qindices(grid, i_c, j_c):
     same point (where a section crosses a tripolar fold) gives none, so for a section that crosses the fold
     there are fewer than N-1 velocity points.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables
     i_c: int
@@ -62,8 +62,8 @@ def uvindices_from_qindices(grid, i_c, j_c):
     j_c: int
         vorticity point indices along "Y" dimension
 
-    RETURNS:
-    --------
+    Returns
+    -------
     uvindices : dict
         Dictionary containing:
           - "var" : "U" if corresponding to "X"-direction velocity (usually nominally zonal), "V" otherwise
@@ -108,8 +108,8 @@ def uvcoords_from_uvindices(grid, uvindices):
     Assumes the names of longitude and latitude coordinates in `grid` contain the sub-strings "lon" and "lat", respectively,
     but otherwise finds the names using `grid` metadata.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables
     uvindices : dict
@@ -120,8 +120,8 @@ def uvcoords_from_uvindices(grid, uvindices):
           - "nward" : True if point was passed through while going in positive "j"-index direction
           - "eward" : True if point was passed through while going in positive "i"-index direction
 
-    RETURNS:
-    --------
+    Returns
+    -------
     lons : np.ndarray(float)
     lats : np.ndarray(float)
     """
@@ -207,8 +207,8 @@ def uvcoords_from_qindices(grid, i_c, j_c):
     """
     Directly finds coordinates of velocity points from vorticity point indices, wrapping other functions.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables
     i_c: int
@@ -216,8 +216,8 @@ def uvcoords_from_qindices(grid, i_c, j_c):
     j_c: int
         vorticity point indices along "Y" dimension
 
-    RETURNS:
-    --------
+    Returns
+    -------
     lons : np.ndarray(float)
     lats : np.ndarray(float)
         One per velocity point, as returned by `uvindices_from_qindices`: N-1 for N vorticity points, or fewer
@@ -249,8 +249,8 @@ def convergent_transport(
     and complicated grid topologies, as long as the grid is *locally* orthogonal (as in MOM6).
     Lazily broadcasts the calculation in all dimensions except ("X", "Y").
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     grid: xgcm.Grid
         Grid object describing ocean model grid and containing data variables. Must include variables "utr" and "vtr" (see kwargs).
     i_c: int
@@ -280,8 +280,8 @@ def convergent_transport(
         velocity cells. If they are both present in `grid._ds`, accumulate distance along the section and add it to the
         returned xr.DataArray.
 
-    RETURNS:
-    --------
+    Returns
+    -------
     dsout : xr.DataArray
         Contains the calculated normal transport and the coordinates of the contributing velocity points (`lon`, `lat`),
         as well as some useful metadata, such as whether each point corresponds to a "U" or "V" velocity and whether
@@ -427,16 +427,16 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     instead of working in spherical coordinates, we use a South-Pole stereographic projection of the surface of the sphere
     and evaluate the orientation of the projected polygon with respect to the stereographic plane.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     lons_c : np.ndarray(float), longitude of corner points, in degrees
     lats_c : np.ndarray(float), latitude of corner points, in degrees
     geometry : str
         Geometry to use to check orientation of the section. Supported geometries are ["cartesian", "spherical"].
         Default: "spherical".
 
-    RETURNS:
-    --------
+    Returns
+    -------
     counterclockwise : bool
     """
     if distance_on_unit_sphere(lons_c[0], lats_c[0], lons_c[-1], lats_c[-1]) > 10.:
@@ -460,13 +460,13 @@ def stereographic_projection(lons, lats):
     """
     Projects longitudes and latitudes onto the South-Polar stereographic plane.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     lons : np.ndarray(float), in degrees
     lats : np.ndarray(float), in degrees
 
-    RETURNS:
-    --------
+    Returns
+    -------
     X : np.ndarray(float)
     Y : np.ndarray(float)
     """
@@ -486,15 +486,15 @@ def is_mask_inside(mask, grid, sect, idx=0):
     Find the `(i,j)` indices of the `grid` tracer-cell point "inside" of the velocity face at index `idx`,
     and evaluate the value of the `mask` there.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     mask : xr.DataArray
     grid : xgcm.Grid
     sect : dict
         Dictionary of uvindices (see `sectionate.transports.uvindices_from_qindices`).
 
-    RETURNS:
-    --------
+    Returns
+    -------
     positive_in : bool
     """
     symmetric = check_symmetric(grid)
