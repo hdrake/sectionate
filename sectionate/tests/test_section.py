@@ -349,3 +349,18 @@ def test_unknown_geometry_and_removed_tracer_keyword_raise():
         convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", geometry="spherial")
     with pytest.raises(ValueError, match="no longer takes `topology`"):
         extract_tracer("T", grid, i_c, j_c, f_c=f_c, topology="MOM-tripolar")
+
+
+def test_positive_in_is_a_bool_a_point_or_a_mask():
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    i_c, j_c, f_c, _, _ = grid_section(grid, [10., 40., 40., 10.], [-10., -10., 20., -10.])
+    as_tuple = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=(35., -5.))
+    as_list = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=[35., -5.])
+    np.testing.assert_array_equal(as_tuple["conv_mass_transport"], as_list["conv_mass_transport"])
+    with pytest.raises(TypeError, match="positive_in"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in="False")

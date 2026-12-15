@@ -26,7 +26,13 @@ CONSTANT_LATITUDE_ATOL_DEG = 1.e-6
 HALF_CIRCLE_ATOL_DEG = 1.e-9
 
 class Section():
-    """A named hydrographic section"""
+    """A named hydrographic section, defined by its waypoints.
+
+    `coords` holds the waypoints as (lon, lat) pairs, and `lons_c`/`lats_c` the same
+    waypoints as arrays. (On a `GriddedSection`, `lons_c`/`lats_c` are instead the grid
+    corners the section was traced on, one per index in `i_c`; `coords` stays the
+    waypoints.)
+    """
     def __init__(self, name, coords, children = {}, parent = None):
         """Initiate named hydrographic section
 
@@ -49,7 +55,8 @@ class Section():
             This attribute will generally be populated automatically from
             the function `join_sections`.
 
-        parent [Section (default: None)] -- TO DO
+        parent [Section (default: None)] -- the section this one is a child of, set by
+            `join_sections`.
 
         Returns
         -------
@@ -85,7 +92,7 @@ class Section():
         return self
 
     def update_coords(self, coords):
-        """Update coordinates (including longitude and latitude arrrays)"""
+        """Update coordinates (including longitude and latitude arrays)"""
         self.coords = coords
         self.lons_c, self.lats_c = lonlat_from_coords(self.coords)
 
@@ -120,6 +127,9 @@ class Section():
         
 class GriddedSection(Section):
     """Initiate named hydrographic section specific to an ocean model grid
+
+    `coords` keeps the waypoints; `i_c`, `j_c`, `f_c`, `n_c`, `lons_c` and `lats_c` are
+    the traced grid corners, all the same length.
 
     Arguments
     ---------
@@ -241,6 +251,12 @@ def join_sections(name, *sections, **kwargs):
         raise ValueError("first argument (name) must be a str.")
     elif any([not(isinstance(s, Section)) for s in sections]):
         raise ValueError("all positional arguments after the first must be instances of Section")
+    elif any(isinstance(s, GriddedSection) for s in sections):
+        raise TypeError(
+            "join_sections joins (and may reverse) waypoint Sections; it cannot keep a "
+            "GriddedSection's corner indices in step. Join the Sections first, then grid "
+            "the result with GriddedSection."
+        )
     align = kwargs["align"] if "align" in kwargs else True
     extend = kwargs["extend"] if "extend" in kwargs else False
     
