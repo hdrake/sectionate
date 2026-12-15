@@ -47,7 +47,8 @@ changes:
   travel, from the first waypoint to the last, and a `UserWarning` says so. Some open
   sections change sign relative to 0.3.
 - **Removed functions:** `create_section`, `create_section_composite`,
-  `infer_grid_path_from_geo` and `fold_partner_offset`. Use `grid_section`.
+  `infer_grid_path_from_geo`, `fold_partner_offset` and `stereographic_projection`. Use
+  `grid_section`, and `is_section_counterclockwise` for a loop's orientation.
   `convergent_transport` no longer takes `layer` or `interface`: declare the vertical
   axis on the grid instead.
 - **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and

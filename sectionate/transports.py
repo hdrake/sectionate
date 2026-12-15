@@ -534,10 +534,9 @@ def convergent_transport(
 
 def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     """
-    Check if the polygon defined by the consecutive (lons_c, lats_c) is `counterclockwise` (with respect to a given
-    `geometry`). Under the hood, it does this by checking whether the signed area (or determinant) of the polygon
-    is negative (counterclockwise) or positive (clockwise). This is only a meaningful calculation if the section
-    is closed, i.e. (lons_c[-1], lats_c[-1]) == (lons_c[0], lats_c[0]), and therefore defines a polygon.
+    Whether the closed loop through the consecutive points (lons_c, lats_c) runs
+    counterclockwise around its inside, i.e. with its inside on the left of travel. This is
+    only meaningful if the section is closed, (lons_c[-1], lats_c[-1]) == (lons_c[0], lats_c[0]).
 
     If the section is *open* (its first and last waypoints are far apart), it is closed here with a
     great-circle segment from the last waypoint back to the first so that an orientation can still be
@@ -545,12 +544,14 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     undefined for open sections; callers should instead rely on the left-of-transect convention (positive
     transport to the left of travel from the first to the last waypoint).
 
-    For the case `geometry="spherical"`, a closed loop on the sphere bounds two regions, so "counterclockwise"
-    needs a choice of inside. Here inside is the side of the loop that does *not* contain the North Pole
-    (a local box's interior, or everything south of a ring that encircles the globe). It is decided by a
-    stereographic projection centred on the South Pole, which sends the North Pole to infinity, so the
-    projected loop bounds exactly that side. A loop that passes through the North Pole has no such side; its
-    inside is then the smaller of the two regions, from the loop's signed spherical area.
+    For `geometry="spherical"`, the loop is a chain of great-circle arcs, and it bounds two regions,
+    so "inside" needs a choice. Here inside is the side of the loop that does *not* contain the
+    North Pole (a local box's interior, or everything south of a ring that encircles the globe).
+    That is decided exactly, at any size and at any latitude, by `_left_side_contains`. A loop that
+    passes through the North Pole has no such side; its inside is then the smaller of its two sides.
+
+    For `geometry="cartesian"`, (lons_c, lats_c) are plane coordinates and the sign of the
+    polygon's signed area decides.
 
     PARAMETERS:
     -----------
@@ -577,17 +578,21 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
         lats_c = np.append(lats_c, lats_c[0])
     
     if geometry == "spherical":
-        lats_c = np.asarray(lats_c, dtype=float)
-        if np.any(lats_c > 90. - 1.e-6):
+        if _distance_to_loop(lons_c, lats_c, 0., 90.) < _ON_LOOP_TOLERANCE:
             # The loop passes through the North Pole, so it has no side "without" it. Then
             # inside is the smaller of the two sides: such a loop is a cell or a small
             # region at the pole, never one that encircles the globe.
-            return _signed_area_on_left(lons_c, lats_c) > 0.
+            return _area_on_left(lons_c, lats_c) < 2. * np.pi
         return not _left_side_contains(lons_c, lats_c, 0., 90.)
     elif geometry == "cartesian":
         return _planar_signed_area(lons_c, lats_c) < 0.
     else:
         raise ValueError("""Only "spherical" and "cartesian" geometries are currently supported.""")
+
+
+# A point closer than this to a loop (in radians on the unit sphere; about 1 mm on the
+# Earth) is treated as lying on it, so which side it is on is undefined.
+_ON_LOOP_TOLERANCE = 1.e-3 / 6.371e6
 
 
 def _planar_signed_area(X, Y):
@@ -597,81 +602,114 @@ def _planar_signed_area(X, Y):
     return np.sum((X[1:] - X[:-1]) * (Y[1:] + Y[:-1]))
 
 
+def _closed_loop(lons, lats):
+    """Unit vectors of the loop's points, with the first repeated at the end if it is not already."""
+    p = _unit_vectors(lons, lats)
+    return p if np.allclose(p[0], p[-1], rtol=0., atol=1.e-15) else np.vstack([p, p[:1]])
+
+
 def _unit_vectors(lons, lats):
     lon, lat = np.deg2rad(np.asarray(lons, dtype=float)), np.deg2rad(np.asarray(lats, dtype=float))
     return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
 
 
+def _fan_area(apex, p):
+    """
+    Sum of the signed areas of the spherical triangles (apex, p[k], p[k+1]) over the closed
+    loop p (unit vectors, first point repeated at the end, see `_closed_loop`), each triangle positive when the
+    loop runs counterclockwise around it (Van Oosterom & Strackee, 1983).
+
+    Why this decides sides exactly: the triangles' edges along the spokes from the apex
+    cancel in pairs, so together they form a surface whose boundary is the loop. Of all
+    surfaces with that boundary, the region L on the loop's left is one, and any other
+    differs from it by a whole number of spheres. So the sum is ``area(L) + 4*pi*m`` for
+    some integer m. No triangle reaches the antipode of the apex (each is smaller than a
+    hemisphere around it), so the surface covers that antipode zero times, which fixes
+    ``m = -1`` if the antipode is in L and ``m = 0`` if it is not. As 0 < area(L) < 4*pi:
+
+        sum > 0  exactly when the antipode of the apex is NOT on the loop's left.
+
+    This holds for any simple loop of great-circle arcs, at any size and at the poles;
+    it needs only that no arc passes through the antipode of the apex.
+    """
+    b, c = p[:-1], p[1:]
+    return _triangle_areas(apex, b, c).sum()
+
+
+def _triangle_areas(apex, b, c):
+    """Signed areas of the spherical triangles (apex, b[k], c[k]) (Van Oosterom & Strackee)."""
+    numer = np.cross(b, c) @ apex
+    denom = 1. + b @ apex + c @ apex + np.einsum("ij,ij->i", b, c)
+    return 2. * np.arctan2(numer, denom)
+
+
+def _distance_to_loop(lons, lats, lon, lat):
+    """Angular distance (radians) from the point (lon, lat) to the closed loop of great-circle
+    arcs through (lons, lats)."""
+    p = _closed_loop(lons, lats)
+    x = _unit_vectors(lon, lat)
+    b, c = p[:-1], p[1:]
+    to_vertex = np.arccos(np.clip(p @ x, -1., 1.)).min()
+    n = np.cross(b, c)
+    norm = np.linalg.norm(n, axis=-1)
+    ok = norm > 0.
+    n = n[ok] / norm[ok, None]
+    # Foot of the perpendicular from x onto each arc's great circle, kept if it lies on the arc.
+    foot = x - (n @ x)[:, None] * n
+    on_arc = (
+        (np.einsum("ij,ij->i", np.cross(b[ok], foot), n) >= 0.)
+        & (np.einsum("ij,ij->i", np.cross(foot, c[ok]), n) >= 0.)
+        & (np.linalg.norm(foot, axis=-1) > 0.)
+    )
+    to_arc = np.arcsin(np.clip(np.abs(n[on_arc] @ x), 0., 1.))
+    return float(min(to_vertex, to_arc.min(initial=np.inf)))
+
+
 def _left_side_contains(lons, lats, ref_lon, ref_lat):
     """
     Whether the point (ref_lon, ref_lat) is on the left of the closed loop (lons, lats), as
-    the loop is travelled.
-
-    The loop is rotated so that the reference point becomes the North Pole, then
-    projected stereographically from that pole, which sends the reference point to
-    infinity: in the plane the loop bounds the side *without* it, and the sign of that
-    bounded area says which way round the loop runs.
+    the loop is travelled along great-circle arcs. Exact: see `_fan_area`, fanned from the
+    point's antipode. Raises if the point lies on the loop, where it is on neither side.
     """
-    p = _unit_vectors(lons, lats)
-    ref = _unit_vectors(ref_lon, ref_lat)
-    if ref[2] < 1. - 1.e-15:
-        # A right-handed basis (e1, e2, ref), so the rotation keeps the loop's orientation.
-        e1 = np.cross([0., 0., 1.], ref)
-        e1 /= np.linalg.norm(e1)
-        e2 = np.cross(ref, e1)
-        p = np.stack([p @ e1, p @ e2, p @ ref], axis=-1)
-    if np.any(p[:, 2] > 1. - 1.e-12):
+    if _distance_to_loop(lons, lats, ref_lon, ref_lat) < _ON_LOOP_TOLERANCE:
         raise ValueError(
             f"The closed section passes through ({ref_lon}, {ref_lat}), the point used to decide "
-            "which side of it is inside. Pass `positive_in` as a cell mask instead."
+            "which side of it is inside. Pass `positive_in` as a cell mask, or a point that is "
+            "not on the section."
         )
-    lons_r = np.rad2deg(np.arctan2(p[:, 1], p[:, 0]))
-    lats_r = np.rad2deg(np.arcsin(np.clip(p[:, 2], -1., 1.)))
-    X, Y = stereographic_projection(lons_r, lats_r)
-    bounded_side_on_left = _planar_signed_area(X, Y) < 0.
-    return not bounded_side_on_left
+    x = _unit_vectors(ref_lon, ref_lat)
+    p = _closed_loop(lons, lats)
+    b, c = p[:-1], p[1:]
+    # A triangle fanned from -x onto an arc near x is close to a hemisphere, and the formula in
+    # `_fan_area` loses precision there. For those arcs use the identity
+    #     E(-x, b, c) = E(x, b, c) - 2 * (angle at x from b to c),
+    # since the two triangles together make the lune between the great circles x-b and x-c.
+    # Each form is used only where it is well conditioned; they agree exactly elsewhere.
+    near = (b @ x + c @ x) > 0.
+    far_part = _triangle_areas(-x, b[~near], c[~near]).sum()
+    tb = b[near] - (b[near] @ x)[:, None] * x
+    tc = c[near] - (c[near] @ x)[:, None] * x
+    angle_at_x = np.arctan2(np.cross(tb, tc) @ x, np.einsum("ij,ij->i", tb, tc))
+    near_part = (_triangle_areas(x, b[near], c[near]) - 2. * angle_at_x).sum()
+    return far_part + near_part < 0.
 
 
-def _signed_area_on_left(lons, lats):
+def _area_on_left(lons, lats):
     """
-    Signed area, on the unit sphere, of the closed loop's smaller side: positive when that
-    side is on the left of travel. Sums the signed solid angles of the triangles that fan
-    out from the first vertex (Van Oosterom & Strackee, 1983), so it is exact at the poles.
+    Area, on the unit sphere, of the region on the left of the closed loop (lons, lats),
+    between 0 and 4*pi. Fans from a point on the loop (see `_fan_area`), whose antipode
+    must not be on the loop.
     """
-    p = _unit_vectors(lons, lats)
-    a = p[0]
-    total = 0.
-    for b, c in zip(p[1:-1], p[2:]):
-        numer = np.dot(a, np.cross(b, c))
-        denom = 1. + np.dot(a, b) + np.dot(b, c) + np.dot(c, a)
-        total += 2. * np.arctan2(numer, denom)
-    return total
+    p = _closed_loop(lons, lats)
+    anti_lon, anti_lat = np.asarray(lons[0], dtype=float) + 180., -np.asarray(lats[0], dtype=float)
+    if _distance_to_loop(lons, lats, anti_lon, anti_lat) < _ON_LOOP_TOLERANCE:
+        raise ValueError(
+            "The closed section passes through two antipodal points, so which of its sides is "
+            "smaller cannot be decided this way. Pass `positive_in` as a cell mask."
+        )
+    total = _fan_area(p[0], p)
+    return total if total > 0. else total + 4. * np.pi
 
-
-def stereographic_projection(lons, lats):
-    """
-    Projects longitudes and latitudes onto the South-Polar stereographic plane.
-
-    PARAMETERS:
-    -----------
-    lons : np.ndarray(float), in degrees
-    lats : np.ndarray(float), in degrees
-
-    RETURNS:
-    --------
-    X : np.ndarray(float)
-    Y : np.ndarray(float)
-    """
-    lats = np.clip(lats, -90. +1.e-3, 90. -1.e-3)
-    varphi = np.deg2rad(-lats+90.)
-    theta = np.deg2rad(lons)
-    
-    R = np.sin(varphi)/(1. - np.clip(np.cos(varphi), -1. +1.e-14, 1. -1.e-14))
-    Theta = -theta
-    
-    X, Y = R*np.cos(Theta), R*np.sin(Theta)
-    
-    return X, Y
 
 def is_mask_inside(mask, grid, sect, idx=0):
     """
