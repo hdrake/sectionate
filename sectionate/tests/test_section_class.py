@@ -106,6 +106,7 @@ def test_node_ids_are_derived_and_survive_a_save_roundtrip(tmp_path):
     for name in ("i_c", "j_c", "f_c", "n_c", "lons_c", "lats_c"):
         np.testing.assert_array_equal(getattr(sec, name), getattr(back, name))
     assert back.coords == sec.coords    # the waypoints, not the traced corners
+    assert back.curve == sec.curve
 
     # built by hand from the same indices: same nodes, no repair pass needed
     hand = GriddedSection(Section("hand", (sec.lons_c, sec.lats_c)), grid,
@@ -113,10 +114,6 @@ def test_node_ids_are_derived_and_survive_a_save_roundtrip(tmp_path):
     np.testing.assert_array_equal(hand.n_c, sec.n_c)
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
-    "GriddedSection cannot follow the curve of its Section, and conflicting or ignored "
-    "tracing options are not rejected."))
 def test_gridded_section_takes_its_curve_from_the_section():
     from sectionate.section import Section, GriddedSection
 
@@ -125,8 +122,9 @@ def test_gridded_section_takes_its_curve_from_the_section():
         GriddedSection(section, grid, curve="great circle")
     gridded = GriddedSection(section, grid)
     assert np.all(gridded.lats_c == 40.)
+    # Ready-made indices are used as given, so tracing options with them are refused.
     with pytest.raises(ValueError, match="does not trace the section"):
-        GriddedSection(section, grid, i_c=gridded.i_c, j_c=gridded.j_c)
+        GriddedSection(section, grid, i_c=gridded.i_c, j_c=gridded.j_c, topology="latlon")
 
 def test_given_indices_are_used_whatever_their_container():
     """Found in review: indices given as a tuple or DataArray, or i_c without j_c, were
@@ -156,8 +154,8 @@ def test_corner_axis_stays_one_to_one_and_retrace_uses_the_waypoints():
     np.testing.assert_array_equal(by_hand.lons_c, traced.lons_c)
     np.testing.assert_array_equal(by_hand.lats_c, traced.lats_c)
 
-    redone = traced.grid_section(curve="latitude and great circle")
-    fresh = grid_section(grid, [0., 120.], [-40., 0.], curve="latitude and great circle")
+    redone = traced.grid_section()
+    fresh = grid_section(grid, [0., 120.], [-40., 0.])
     for a, b in zip(redone, fresh):
         np.testing.assert_array_equal(a, b)
 

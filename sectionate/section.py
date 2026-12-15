@@ -33,7 +33,7 @@ class Section():
     corners the section was traced on, one per index in `i_c`; `coords` stays the
     waypoints.)
     """
-    def __init__(self, name, coords, children = {}, parent = None):
+    def __init__(self, name, coords, children = {}, parent = None, curve = "great circle"):
         """Initiate named hydrographic section
 
         Arguments
@@ -58,6 +58,11 @@ class Section():
         parent [Section (default: None)] -- the section this one is a child of, set by
             `join_sections`.
 
+        curve [str (default: "great circle")] -- the curve followed between consecutive
+            waypoints: "great circle", "latitude circle" (all waypoints at one latitude)
+            or "latitude and great circle" (decided per segment). A GriddedSection
+            traces its Section with this curve.
+
         Returns
         -------
         instance of Section
@@ -81,7 +86,12 @@ class Section():
                 raise ValueError("If coords is a list, its elements must be (lon,lat) 2-tuples")
         else:
             raise ValueError("coords must be a 2-tuple of lists/arrays or a list of 2-tuples")
-            
+
+        if curve not in CURVES:
+            raise ValueError(f"curve must be one of {', '.join(repr(c) for c in CURVES)}; got {curve!r}.")
+        self.curve = curve
+        self.check_latitudes()
+
         self.children = children.copy() # need this to be a copy or get a recursion error in __repr__...
         self.parent = parent
         self.save = {}
@@ -95,6 +105,21 @@ class Section():
         """Update coordinates (including longitude and latitude arrays)"""
         self.coords = coords
         self.lons_c, self.lats_c = lonlat_from_coords(self.coords)
+        if hasattr(self, "curve"):
+            self.check_latitudes()
+
+    def check_latitudes(self):
+        """Raise a ValueError if this is a latitude-circle section whose waypoints are not
+        all at one latitude."""
+        lats = lonlat_from_coords(self.coords)[1]
+        if self.curve == "latitude circle" and not all(
+            _is_constant_latitude(lats[0], lat) for lat in lats
+        ):
+            raise ValueError(
+                f"curve='latitude circle' needs all waypoints at the same latitude; got "
+                f"{sorted(set(float(x) for x in lats))}. Use curve='latitude and great circle' "
+                "to follow great circles between waypoints at different latitudes."
+            )
 
     def copy(self):
         """Create a deep copy of the Section instance"""
@@ -102,7 +127,8 @@ class Section():
             self.name,
             self.coords,
             children=self.children,
-            parent=self.parent
+            parent=self.parent,
+            curve=self.curve,
         )
         section.save = self.save.copy()
         return section
@@ -142,23 +168,37 @@ class GriddedSection(Section):
     j_c [list or np.ndarray] -- y corner indices
     f_c [list or np.ndarray] -- tile (face) index of each corner; required on a
         multi-tile grid when i_c and j_c are given. Pass what `grid_section` returned.
+        If indices are given, they are used as they are and the section is not traced.
+
+    The curve the section is traced with is the Section's own (`Section(..., curve=...)`).
 
     Returns
     -------
     instance of GriddedSection
     """
-    def __init__(self, section, grid, i_c=None, j_c=None, f_c=None):
+    def __init__(self, section, grid, i_c=None, j_c=None, f_c=None, **kwargs):
+        if "curve" in kwargs:
+            raise ValueError(
+                "The curve of a GriddedSection is the curve of its Section: pass `curve` to "
+                "Section(), not to GriddedSection()."
+            )
         super().__init__(
             section.name,
             section.coords,
             children = section.children,
-            parent = section.parent
+            parent = section.parent,
+            curve = section.curve,
         )
         self.grid = grid
         given = [x is not None for x in (i_c, j_c, f_c)]
         if any(given):
             if i_c is None or j_c is None:
                 raise ValueError("Give both `i_c` and `j_c` (and `f_c` on a multi-tile grid), or none of them to trace the section from its waypoints.")
+            if kwargs:
+                raise ValueError(
+                    "GriddedSection got corner indices, so it does not trace the section and "
+                    f"cannot use {sorted(kwargs)}."
+                )
             self.i_c = np.asarray(i_c, dtype=np.int64).ravel()
             self.j_c = np.asarray(j_c, dtype=np.int64).ravel()
             self.f_c = None if f_c is None else np.asarray(f_c, dtype=np.int64).ravel()
@@ -168,7 +208,7 @@ class GriddedSection(Section):
             self._resolve_nodes()
             self.lons_c, self.lats_c = _corner_lonlat(self.grid, self.i_c, self.j_c, self.f_c, self.n_c)
         else:
-            self.grid_section()
+            self.grid_section(**kwargs)
 
     def _resolve_nodes(self):
         """Which physical corner each index triple denotes, on this grid.
@@ -190,12 +230,18 @@ class GriddedSection(Section):
 
         Keyword Arguments
         -----------------
-        **kwargs passed directly to sectionate.grid_section
+        **kwargs passed directly to sectionate.grid_section. The curve is not one of
+            them: it is set on the Section (`Section(..., curve=...)`).
         """
+        if "curve" in kwargs:
+            raise ValueError(
+                "The curve of a GriddedSection is the curve of its Section: pass `curve` to "
+                "Section(), not to GriddedSection.grid_section()."
+            )
         # Trace from the waypoints, not from `lons_c`/`lats_c`, which after a first trace
         # hold the gridded corners.
         lons, lats = lonlat_from_coords(self.coords)
-        out = grid_section(self.grid, lons, lats, **kwargs)
+        out = grid_section(self.grid, lons, lats, curve=self.curve, **kwargs)
         self.i_c, self.j_c, self.f_c, self.lons_c, self.lats_c = out
         self._resolve_nodes()
         return out
@@ -259,8 +305,15 @@ def join_sections(name, *sections, **kwargs):
         )
     align = kwargs["align"] if "align" in kwargs else True
     extend = kwargs["extend"] if "extend" in kwargs else False
-    
-    section = Section(name, sections[0].coords)
+
+    curves = {s.curve for s in sections}
+    if len(curves) > 1:
+        raise ValueError(
+            f"Cannot join sections that follow different curves: {sorted(curves)}. Give them "
+            "all the same `curve` (note that 'latitude and great circle' follows a latitude "
+            "circle between waypoints at the same latitude)."
+        )
+    section = Section(name, sections[0].coords, curve=curves.pop())
     if len(sections) > 1:
         for i, s in enumerate(sections[1:], start=1):
             if not(align):

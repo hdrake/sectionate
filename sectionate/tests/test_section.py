@@ -233,9 +233,6 @@ def test_latitude_circle_needs_equal_latitudes():
         grid_section(_latlon_grid(), [0., 50.], [20., 30.], curve="latitude circle")
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
-    "section cannot carry the curve it follows, nor validate it when it is defined."))
 def test_section_latitude_circle_needs_equal_latitudes():
     from sectionate.section import Section
 
@@ -285,10 +282,6 @@ def test_latitude_circle_between_rows_ends_at_its_end_point():
         assert int(b) in ct.neighbors(int(a))   # each step to a neighbour
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
-    "misspelt curve cannot be rejected when the section is defined. (`grid_section` does "
-    "reject it: see test_section_cornercases.py::test_unknown_curve_is_rejected.)"))
 def test_section_unknown_curve_raises():
     from sectionate.section import Section
 
@@ -296,10 +289,6 @@ def test_section_unknown_curve_raises():
         Section("s", ([0., 50.], [20., 20.]), curve="latitude-circle")
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so "
-    "`join_sections` has no curve to keep, and cannot refuse to join sections that follow "
-    "different curves."))
 def test_join_sections_keeps_the_curve():
     from sectionate.section import Section, join_sections
 

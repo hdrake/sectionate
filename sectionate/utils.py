@@ -137,6 +137,7 @@ def save_gridded_section(filepath, gridded_section):
     lons, lats = lonlat_from_coords(gridded_section.coords)
     data = {
         "name": gridded_section.name,
+        "curve": gridded_section.curve,
         # The waypoints the section was asked to follow, and the corners it was traced on.
         "lons": [float(x) for x in lons],
         "lats": [float(x) for x in lats],
@@ -176,7 +177,7 @@ def load_gridded_section(filepath, grid):
     name = data["name"]
     # Files saved before the waypoints were written have only the corners; those stand in.
     coords = (data.get("lons", data["lons_c"]), data.get("lats", data["lats_c"]))
-    section = Section(name, coords)
+    section = Section(name, coords, curve=data.get("curve", "great circle"))
     return GriddedSection(
         section,
         grid,
