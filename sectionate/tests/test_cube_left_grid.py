@@ -231,17 +231,14 @@ def _coordinate_jittered_cube_left_grid(eps=2.0):
     coordinate arrays only (the transports, cell identities and
     `face_connections` are untouched).
 
-    A point where three faces meet but that lives on no native face is stored
-    once per touching face as a corner stored on no native face whose position
-    each face must *extrapolate*. On the exact gnomonic cube all three faces
-    extrapolate the same coordinate, so they merge by pure geometric coincidence.
-    A real curvilinear grid instead extrapolates three slightly disagreeing
-    positions -- the LLC90 tiles 2/6/10 rotated three-tile corner junction is the
-    archetype -- and the
-    coincidence merge fails. Shifting each face's corner coordinates rigidly by a
-    fraction of a cell reproduces exactly that disagreement (the shift is well
-    below half a cell, so genuine seam twins still coincide and the rest of the
-    topology is unchanged)."""
+    A point where three faces meet but that lives on no native face has a slot on
+    each touching face whose position that face would have to *extrapolate*. On the
+    exact gnomonic cube all three would agree; a real curvilinear grid gives three
+    slightly disagreeing positions -- the LLC90 tiles 2/6/10 rotated three-tile
+    corner junction is the archetype. Shifting each face's corner coordinates
+    rigidly by a fraction of a cell reproduces that disagreement, so any corner
+    identity read from coordinates would split the junction. (Sectionate reads it
+    from the declared `face_connections` instead, so it must not care.)"""
     grid, psi = cube_left_grid()
     ds = grid._ds.copy(deep=True)
     rng = np.random.default_rng(1)
@@ -266,15 +263,15 @@ def test_disagreeing_extrapolation_junction_merges_and_conserves():
     """Regression for a three-tile corner junction that split into separate nodes
     (as the LLC90 tiles 2/6/10 junction once did). When the three faces meeting
     at a corner stored on no native face extrapolate *disagreeing* corner
-    coordinates, the coordinate merges cannot see that they are one physical
-    point, so without the topological (surrounding-cell) merge the junction
-    splits into separate degree-0 nodes and the stored radial velocity faces
-    around it read as zero from every neighbour's frame -- introducing a spurious
-    convergence into the junction cells.
+    coordinates, matching corners by position cannot see that they are one
+    physical point, so the junction splits into separate degree-0 nodes and the
+    stored radial velocity faces around it read as zero from every neighbour's
+    frame -- introducing a spurious convergence into the junction cells.
 
     Here the exact cube's two un-stored vertices are turned into that failure
-    mode by jittering each face's corner coordinates. The topological merge must
-    collapse each junction's three corner slots back into a single node (so the
+    mode by jittering each face's corner coordinates. Identity comes from the
+    declared `face_connections`, so each junction's three corner slots must
+    still be one node (so the
     topology matches the un-jittered cube: exactly two non-native nodes, each the
     union of its three faces' slots) and the outer-padded transports must again
     sum to zero cell-by-cell for the streamfunction flow.
@@ -301,17 +298,16 @@ def test_disagreeing_extrapolation_junction_merges_and_conserves():
 
 
 def test_cube_corner_resolution_is_coordinate_jitter_independent():
-    """Corner identity is resolved from tracer-cell fingerprints, not coordinates:
-    the topological diagonal recovery and the 3-cell junction match place every
-    seam and cube-vertex corner combinatorially. So a rigid per-face coordinate
-    jitter -- which shifts each face's every corner away from its true position and
-    would defeat a nearest-native-corner snap of the cross-face stored vertices --
-    must leave the resolved NATIVE corner topology and the (streamfunction)
-    transports exactly unchanged.
+    """Corner identity is resolved from the declared `face_connections`, never from
+    coordinates, so every seam and cube-vertex corner is placed combinatorially. A
+    rigid per-face coordinate jitter -- which shifts each face's every corner away
+    from its true position and would defeat any nearest-corner matching of the
+    cross-face vertices -- must leave the resolved NATIVE corner topology and the
+    (streamfunction) transports exactly unchanged.
 
-    The jitter here (eps=2.0 deg, well above 0.35 of the ~0.2-1 deg local corner
-    spacing near the vertices) exceeds the snap-acceptance band, so a purely
-    coordinate-based resolution would mis-place the cross-face vertex slots."""
+    The jitter here (eps=2.0 deg) is several times the ~0.2-1 deg local corner
+    spacing near the vertices, so a coordinate-based resolution would mis-place
+    the cross-face vertex slots."""
     grid0, _ = cube_left_grid()
     ot0 = corner_topology(grid0)
 
@@ -372,7 +368,10 @@ def test_cube_section_transport_is_streamfunction_difference(lonlat):
         f, j, i = int(f_c[k]), int(j_c[k]), int(i_c[k])
         p.append(psi_o[f, j, i])
     dpsi = p[-1] - p[0]
-    assert np.isclose(abs(conv), abs(dpsi), rtol=1e-9)
+    # This cube stores umo = +dpsi/dy and vmo = -dpsi/dx (`cube_left_grid`), so the flow
+    # to the LEFT of travel (the open-section `positive_in=True` sign) is -(psi(P2) - psi(P1)).
+    assert abs(dpsi) > 1e-3
+    assert np.isclose(conv, -dpsi, rtol=1e-9)
 
 
 @pytest.mark.parametrize("lonlat,faces_expected", [
@@ -414,7 +413,8 @@ def test_cube_section_over_pole_has_stable_geometric_sign(lonlat, faces_expected
     # sums to the endpoint streamfunction difference -- so the pole sign is right.
     dpsi = (psi[int(f_c[-1]), int(j_c[-1]), int(i_c[-1])]
             - psi[int(f_c[0]), int(j_c[0]), int(i_c[0])])
-    assert np.isclose(abs(float(conv.sum().values)), abs(float(dpsi)), rtol=1e-9)
+    # Left-of-travel flow is -(psi(P2) - psi(P1)) for this cube's umo = +dpsi/dy convention.
+    assert np.isclose(float(conv.sum().values), -float(dpsi), rtol=1e-9)
 
 
 def test_cube_closed_section_around_vertex_carries_zero_net_transport():
@@ -596,10 +596,10 @@ def test_outer_reverse_gluing_matches_by_coincidence():
     coincident twin (nothing dropped), so the topology builds with no unstored
     nodes and a section crossing the reverse seams carries transport equal to the
     streamfunction difference of its endpoints -- exactly, including the twin sign
-    reconciliation. This is the same base-frames cube that FAILS in 'left'
-    staggering (test_same_side_reverse_gluing_raises): there the same-side seam
-    meets along the dropped edge so the data is absent, whereas 'outer' stores it
-    as coincident twins that merge by geometric coincidence."""
+    reconciliation. In 'left' staggering the same base-frames cube leaves a seam
+    line unstored (test_same_side_reverse_gluing_leaves_corners_unstored_but_resolved):
+    there the same-side seam meets along the dropped edge, whereas 'outer' stores it
+    as twins that the declared gluing identifies."""
     grid, psi = _cube_variant((0, 0, 0, 0, 0, 0), stagger="outer")   # base frames: has reverse
     assert corner_position(grid) == "outer"
     fc = grid._face_connections[grid._facedim]
@@ -615,21 +615,10 @@ def test_outer_reverse_gluing_matches_by_coincidence():
     conv = convergent_transport(grid, i_c, j_c, f_c, utr="u", vtr="v")["conv_mass_transport"].sum().values
     p0 = psi[int(f_c[0]), int(j_c[0]), int(i_c[0])]
     p1 = psi[int(f_c[-1]), int(j_c[-1]), int(i_c[-1])]
-    assert np.isclose(abs(float(conv)), abs(p1 - p0), rtol=1e-9)
+    # Same psi convention as `cube_left_grid`: left-of-travel flow is -(psi(P2) - psi(P1)).
+    assert np.isclose(float(conv), -(p1 - p0), rtol=1e-9)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Known, pre-existing: a closed section with a corner exactly at a geographic "
-    "pole gets `positive_in` inverted. Orientation comes from the signed area of a "
-    "stereographic projection, and that projection sends one pole to infinity, so a "
-    "corner sitting on it projects to a radius that swamps the area. Not introduced "
-    "here -- it is unreachable on the base branch only because sections could not be "
-    "traced through such corners at all. Fixing it needs a decision this change does "
-    "not make: measuring the area on the sphere instead is exact at the poles but "
-    "degenerate for a section that follows a great circle (an equatorial latitude "
-    "circle encloses exactly half the sphere either way round), and choosing the "
-    "projection point per section silently redefines which cap `positive_in` means."
-))
 def test_closed_loop_with_a_polar_corner_gets_the_inward_sense_right():
     """
     A corner exactly at a geographic pole is ordinary, not exotic: it is a vertex of
@@ -776,3 +765,12 @@ def test_a_face_that_is_not_consistently_oriented_is_reported():
                     face_connections=grid._face_connections, autoparse_metadata=False)
     with pytest.raises(ValueError, match="not consistently oriented"):
         corner_topology(bad).face_handedness
+
+
+@pytest.mark.parametrize("stagger", ["left", "right", "outer"])
+def test_cube_fixtures_have_sensible_edge_lengths(stagger):
+    """The cube fixtures carry real (gnomonic) geometry, seams included."""
+    from test_section_multitile import assert_edges_are_geometric
+    grid = (cube_left_grid()[0] if stagger == "left"
+            else _cube_variant(_find_all_low_high_rotations(), stagger=stagger)[0])
+    assert_edges_are_geometric(grid)

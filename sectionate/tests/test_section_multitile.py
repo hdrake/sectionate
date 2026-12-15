@@ -9,16 +9,16 @@ import pytest
 from sectionate.gridutils import get_geo_corners
 from sectionate.topology import corner_topology
 from sectionate.section import grid_section
-from sectionate.transports import convergent_transport
+from sectionate.transports import convergent_transport, uvindices_from_qindices
 
 
 def _make_grid(lon, lat, face_connections):
     """Build a symmetric ('outer' corner) multi-tile grid from (face, yg, xg) coords.
 
     Tracer centres are each cell's four corners averaged. A multi-tile grid always
-    carries them in practice, and sectionate needs them: which tracer cells meet
-    across a tile seam is what pins down how the two faces' corner indices line up,
-    whatever rotation or reversal that seam applies.
+    carries them in practice. (Which corners a seam joins comes from the declared
+    `face_connections`, not from any coordinates; the centres only place corners that
+    no face stores.)
     """
     nf, ng, _ = lon.shape
     nc = ng - 1
@@ -61,23 +61,46 @@ def two_face_x_to_x(Nc=6):
     return _make_grid(lon, lat, fc)
 
 
-def left_two_tile_x_to_y(Nc=5):
+def left_two_tile_x_to_y(Nc=5, dlon=10.):
     """A native 'left'-staggered (MITgcm/ECCO) 2-tile grid whose tiles meet at a
-    rotated seam: face0's +X edge connects to face1's Y axis. Carries both
-    tracer-center and corner coordinates (the 'left' correction in
-    the corner topology needs the centers)."""
-    ng = Nc  # native 'left' corners are the same size as centers
-    LONc = np.zeros((2, ng, ng)); LATc = np.zeros((2, ng, ng))
-    LON = np.zeros((2, Nc, Nc)); LAT = np.zeros((2, Nc, Nc))
-    for f in range(2):
-        off = 100 * f
-        LONc[f] = off + np.arange(ng)[None, :]; LATc[f] = off + np.arange(ng)[:, None]
-        LON[f] = off + np.arange(Nc)[None, :] + 0.5; LAT[f] = off + np.arange(Nc)[:, None] + 0.5
-    ds = xr.Dataset(coords={
-        "i": ("i", np.arange(Nc)), "j": ("j", np.arange(Nc)),
-        "i_g": ("i_g", np.arange(ng)), "j_g": ("j_g", np.arange(ng)), "face": ("face", [0, 1]),
-        "geolon": (("face", "j", "i"), LON), "geolat": (("face", "j", "i"), LAT),
-        "geolon_c": (("face", "j_g", "i_g"), LONc), "geolat_c": (("face", "j_g", "i_g"), LATc)})
+    rotated seam: face0's +X edge connects to face1's Y axis.
+
+    The geometry is that of `rotated_two_face_streamfunction` with `Nc` cells of `dlon`
+    degrees a side: face 0 covers lon [0, Nc*dlon] x lat [0, Nc*dlon] in its own
+    (east, north) frame; face 1 covers the square east of it with its local +y running
+    east and +x running south. 'left' staggering stores each cell's west/south corner,
+    so each tile's corner array is the first `Nc` rows and columns of the outer
+    lattice, and the corners on face 0's +X edge are stored only by face 1. Tracer
+    centres, which place the corners no face stores, are the mean of each cell's four
+    corners.
+
+    Carries a non-divergent flow `u`, `v` derived from `_psi` on the outer lattice, so
+    the transport across any section is the streamfunction difference of its ends.
+    """
+    a = np.arange(Nc + 1) * dlon
+    L = Nc * dlon
+    lon_o = np.stack([np.broadcast_to(a, (Nc + 1, Nc + 1)),
+                      np.broadcast_to(L + a[:, None], (Nc + 1, Nc + 1))])
+    lat_o = np.stack([np.broadcast_to(a[:, None], (Nc + 1, Nc + 1)),
+                      np.broadcast_to(L - a, (Nc + 1, Nc + 1))])
+
+    def ctr(x):
+        return 0.25 * (x[:, :-1, :-1] + x[:, :-1, 1:] + x[:, 1:, :-1] + x[:, 1:, 1:])
+
+    P = _psi(lon_o, lat_o)
+    # umo = -dpsi/dy on each cell's west face, vmo = +dpsi/dx on its south face.
+    u = -(P[:, 1:, :Nc] - P[:, :-1, :Nc])
+    v = P[:, :Nc, 1:] - P[:, :Nc, :-1]
+    ds = xr.Dataset(
+        {"u": (("face", "j", "i_g"), u), "v": (("face", "j_g", "i"), v)},
+        coords={
+            "i": ("i", np.arange(Nc)), "j": ("j", np.arange(Nc)),
+            "i_g": ("i_g", np.arange(Nc)), "j_g": ("j_g", np.arange(Nc)),
+            "face": ("face", [0, 1]),
+            "geolon": (("face", "j", "i"), ctr(lon_o)), "geolat": (("face", "j", "i"), ctr(lat_o)),
+            "geolon_c": (("face", "j_g", "i_g"), lon_o[:, :Nc, :Nc]),
+            "geolat_c": (("face", "j_g", "i_g"), lat_o[:, :Nc, :Nc]),
+            "psi_o": (("face", "jo", "io"), P)})
     fc = {"face": {0: {"X": (None, (1, "Y", False))}, 1: {"Y": ((0, "X", False), None)}}}
     return xgcm.Grid(
         ds, coords={"X": {"center": "i", "left": "i_g"}, "Y": {"center": "j", "left": "j_g"}},
@@ -85,7 +108,10 @@ def left_two_tile_x_to_y(Nc=5):
 
 
 def two_face_x_to_y(Nc=4):
-    """face0 right-X connects to face1 Y (a 90-degree rotation)."""
+    """face0 right-X connects to face1 Y (a 90-degree rotation).
+
+    Combinatorics only: the coordinates are (face, i) / j labels, not positions, so no
+    test may read geometry (distances, orientation, transports) off this grid."""
     ng = Nc + 1
     lon = np.zeros((2, ng, ng)); lat = np.zeros((2, ng, ng))
     # Encode (face, i) so we can read topology back out; geometry is not used here.
@@ -100,6 +126,8 @@ def two_face_x_to_y(Nc=4):
 
 
 def cubed_sphere(Nc=4):
+    """The cubed-sphere's `face_connections` with all-zero coordinates: combinatorics
+    only (corner counts, seam gluing). See `test_cube_left_grid` for a geometric cube."""
     ng = Nc + 1
     lon = np.zeros((6, ng, ng)); lat = np.zeros((6, ng, ng))
     fc = {"face": {
@@ -328,7 +356,48 @@ def test_within_face_tracer_matches_single_tile():
     i0, j0, _f, lons0, lats0 = grid_section(slab, lonseg, latseg)
     tr_st = extract_tracer("theta", slab, i0, j0).values
 
-    assert np.allclose(tr_mt, tr_st, equal_nan=True)
+    # The box snaps out to face 0's edges. On its east edge (lon 90) face 0 is glued to
+    # face 1, so there the tracer is the mean of the cells on both tiles; on the
+    # standalone slab that edge is a wall with one cell. Everywhere else they agree.
+    uv = uvindices_from_qindices(grid, i, j, f)
+    on_seam = (uv["var"] == "U") & (uv["i"] == grid._ds.sizes["xh"])
+    assert on_seam.any()
+    np.testing.assert_array_equal(tr_mt[~on_seam], tr_st[~on_seam])
+    theta = grid._ds["theta"].values
+    np.testing.assert_array_equal(
+        tr_mt[on_seam], 0.5 * (theta[0, uv["j"][on_seam], -1] + theta[1, uv["j"][on_seam], 0])
+    )
+
+
+def test_tracer_across_a_seam_matches_uncut_grid():
+    """Found in review: the cells beside a seam face used to be found by wrapping the index
+    within the face, which averaged in the far edge of the same tile."""
+    from sectionate.tracers import extract_tracer
+    single, split = _matched_single_and_split()
+    rng = np.random.default_rng(1)
+    theta = rng.standard_normal((single._ds.sizes["yh"], single._ds.sizes["xh"]))
+    Nh = split._ds.sizes["xh"]
+    single._ds["theta"] = (("yh", "xh"), theta)
+    split._ds["theta"] = (("face", "yh", "xh"), np.stack([theta[:, :Nh], theta[:, Nh:]]))
+    # Along the seam (lon 40), then across it, then back.
+    lons, lats = np.array([40., 40., 60., 20.]), np.array([-30., 30., 0., 0.])
+    i_s, j_s, _, _, _ = grid_section(single, lons, lats)
+    i_f, j_f, f_f, _, _ = grid_section(split, lons, lats)
+    np.testing.assert_allclose(
+        extract_tracer("theta", split, i_f, j_f, f_c=f_f).values,
+        extract_tracer("theta", single, i_s, j_s).values,
+    )
+
+
+def test_tracer_on_a_wall_takes_its_one_cell():
+    """Found in review: a face on a non-periodic wall used to average in the cell on the
+    opposite side of the domain."""
+    from sectionate.tracers import extract_tracer
+    single, _ = _matched_single_and_split()
+    ny, nx = single._ds.sizes["yh"], single._ds.sizes["xh"]
+    single._ds["theta"] = (("yh", "xh"), np.broadcast_to(np.arange(nx, dtype=float), (ny, nx)))
+    i_c, j_c, _, _, _ = grid_section(single, np.array([0., 0.]), np.array([-30., 30.]))
+    np.testing.assert_array_equal(extract_tracer("theta", single, i_c, j_c).values, 0.)
 
 
 def _matched_single_and_split(Nh=4, Ny=4, seed=0):
@@ -529,7 +598,63 @@ def test_rotated_seam_transport_streamfunction():
         grid, i, j, f, utr="u", vtr="v", geometry="cartesian"
     )["conv_mass_transport"].sum().values
     dpsi = _psi(lons[-1], lats[-1]) - _psi(lons[0], lats[0])
-    assert np.isclose(abs(conv), abs(dpsi), rtol=1e-9)
+    # With umo = -dpsi/dy and vmo = +dpsi/dx (`_uv_from_psi`), the flow to the LEFT of
+    # travel from P1 to P2 -- the open-section `positive_in=True` sign -- is
+    # +(psi(P2) - psi(P1)). Signed, so a flipped per-edge sign cannot hide.
+    assert abs(dpsi) > 1.
+    assert np.isclose(conv, dpsi, rtol=1e-9)
+
+
+def test_left_rotated_seam_transport_streamfunction():
+    """The same oracle on native 'left' staggering, where the velocity on face 0's +X
+    edge is stored only by face 1 (its south face, in face 1's rotated frame)."""
+    grid = left_two_tile_x_to_y()
+    i, j, f, lons, lats = grid_section(grid, [15., 85.], [25., 25.])
+    assert set(np.unique(f).tolist()) == {0, 1}
+    with pytest.warns(UserWarning, match="open"):
+        conv = convergent_transport(
+            grid, i, j, f, utr="u", vtr="v", geometry="cartesian"
+        )["conv_mass_transport"].sum().values
+    dpsi = _psi(lons[-1], lats[-1]) - _psi(lons[0], lats[0])
+    assert abs(dpsi) > 1.
+    assert np.isclose(conv, dpsi, rtol=1e-9)   # left of travel is +dpsi (`_uv_from_psi`)
+
+
+def assert_edges_are_geometric(grid, ratio=3.):
+    """Sanity check for a fixture meant to carry real geometry: every grid edge (as the
+    corner topology joins corners, seams included) has a sensible great-circle length --
+    none zero, and none more than `ratio` times the median. A fixture whose seam glues
+    two far-apart corners, or whose coordinates are only labels, fails here; such a
+    fixture can only test combinatorics, never transports, distances or orientation."""
+    from sectionate.topology import _lonlat_to_xyz
+    ct = corner_topology(grid)
+    e = ct.edges
+    known = ct.node_position_known
+    ok = known[e[:, 0]] & known[e[:, 1]]
+    # (A 'left' grid leaves its open outer rows unplaced: too few cells meet there.)
+    assert ok.mean() > 0.5, "most edges should have both corners placed"
+    a = _lonlat_to_xyz(ct.node_lon[e[ok, 0]], ct.node_lat[e[ok, 0]])
+    b = _lonlat_to_xyz(ct.node_lon[e[ok, 1]], ct.node_lat[e[ok, 1]])
+    d = np.linalg.norm(a - b, axis=-1)
+    assert d.min() > 0., "an edge joins two corners at the same position"
+    assert d.max() <= ratio * np.median(d), (
+        f"longest edge {d.max():.3g} is over {ratio}x the median {np.median(d):.3g}"
+    )
+
+
+@pytest.mark.parametrize("fixture", [
+    two_face_x_to_x, left_two_tile_x_to_y, rotated_two_face_streamfunction,
+])
+def test_geometric_fixtures_have_sensible_edge_lengths(fixture):
+    assert_edges_are_geometric(fixture())
+
+
+def test_edge_length_check_catches_a_non_geometric_seam():
+    """The helper is not vacuous: the combinatorics-only fixtures, whose coordinates
+    are index labels, fail it."""
+    for fixture in (two_face_x_to_y, cubed_sphere):
+        with pytest.raises(AssertionError):
+            assert_edges_are_geometric(fixture())
 
 
 def test_face_glued_to_itself_raises():
@@ -707,3 +832,21 @@ def test_vertical_axis_does_not_affect_multitile_topology(fixture):
     with_z = corner_topology(_with_vertical_axis(grid))
     assert np.array_equal(plain.node_id, with_z.node_id)
     assert np.array_equal(plain.node_native, with_z.node_native)
+
+
+def test_multitile_section_needs_its_tile_index():
+    """On a multi-tile grid the same (j, i) exists on every tile, so leaving out `f_c` raises instead of
+    silently reading tile 0."""
+    from sectionate.section import Section, GriddedSection
+    from sectionate.transports import uvindices_from_qindices
+    from sectionate.topology import corner_topology
+
+    grid = cubed_sphere()
+    ct = corner_topology(grid)
+    assert ct.nf > 1
+    with pytest.raises(ValueError, match="`f_c` is needed"):
+        uvindices_from_qindices(grid, [1, 2], [1, 1])
+    with pytest.raises(ValueError, match="`f_c` is needed"):
+        GriddedSection(Section("s", ([0., 1.], [0., 0.])), grid, i_c=[1, 2], j_c=[1, 1])
+    with pytest.raises(ValueError, match="is not a corner of this grid"):
+        uvindices_from_qindices(grid, [1, 2], [1, 1], f_c=[ct.nf, ct.nf])

@@ -14,6 +14,12 @@ rather than a step of the algorithm.
 
 import numpy as np
 
+# Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
+# (radians, for both curve types) are treated as tied and broken deterministically by
+# index, so the path is independent of platform. (Independence of travel direction comes
+# from always walking from the lower-numbered end; see `infer_grid_path`.)
+WALK_DEVIATION_ATOL = 1.e-9
+
 
 def find_closest_corner(lon, lat, topology):
     """
@@ -31,7 +37,7 @@ def find_closest_corner(lon, lat, topology):
     """
     from .section import distance_on_unit_sphere
 
-    nlon, nlat, known = topology._positions()
+    nlon, nlat, known = topology.node_lon, topology.node_lat, topology.node_position_known
     usable = known & topology.node_is_stored
     if not usable.any():
         usable = known
@@ -54,7 +60,14 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     2. admit those that get strictly closer to the end point;
     3. among the admitted, step to the one lying closest to the requested curve,
        breaking near-ties deterministically so the path does not depend on the
-       platform or on which end you start from.
+       platform.
+
+    A greedy walk on its own is not symmetric: walking from either end makes its own
+    choices, and the two routes can differ. So the walk always runs from the end with
+    the lower node number, and the route is reversed when the segment was asked for the
+    other way. The route between two corners is then one route, whichever end it
+    starts from -- two regions sharing a boundary segment, traced in opposite
+    senses, share its velocity faces exactly.
 
     Corners that are distinct but coincident are handled as a group (see
     `CornerTopology.plateau_labels`): the walk decides where to *leave* such a group
@@ -76,11 +89,12 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     list of int
         Corner nodes from `node1` to `node2` inclusive, each adjacent to the next.
     """
-    from .section import (
-        WALK_DEVIATION_ATOL, distance_on_unit_sphere, spherical_angle,
-    )
+    if int(node2) < int(node1):
+        return infer_grid_path(node2, node1, topology, curve=curve)[::-1]
 
-    lon, lat, known = topology._positions()
+    from .section import distance_on_unit_sphere, spherical_angle
+
+    lon, lat, known = topology.node_lon, topology.node_lat, topology.node_position_known
     plateau = topology.plateau_labels()
     if not (known[node1] and known[node2]):
         raise ValueError(
@@ -92,10 +106,9 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     lon1, lat1 = lon[node1], lat[node1]
     lon2, lat2 = lon[node2], lat[node2]
 
-    # Same metrics as ever: `progress` says whether a candidate gets us nearer the
+    # `progress` says whether a candidate gets us nearer the
     # end point, `deviation` how far it strays from the requested curve. Both are
-    # symmetric in the two end points, so the path does not depend on travel
-    # direction, and both are in radians so one tie tolerance suits either curve.
+    # in radians, so one tie tolerance suits either curve.
     if curve == "great circle":
         def progress(n):
             return distance_on_unit_sphere(lon[n], lat[n], lon2, lat2)
@@ -130,21 +143,15 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
         otherwise pick.
 
         This is a preference applied *before* the curve comparison, so it can discard
-        a candidate that lay closer to the requested curve. Measured against not
-        applying it, over 200 random sections per grid: on any grid that stores every
-        corner -- every single-tile grid, and ECCO LLC90 -- it is the identity and
-        changes nothing. On a cubed sphere, whose only un-stored corners are two
-        vertices, no path gets longer and two stray further from the curve. Only where
-        a whole seam line is un-stored, which is a same-side gluing on a staggered
-        grid, does it cost much: 12 of 200 paths get longer there. That grid could not
-        be traced at all before.
+        a candidate that lay closer to the requested curve. On a grid that stores
+        every corner (every single-tile grid, and ECCO LLC90) it changes nothing.
 
         It never empties a non-empty candidate list, so it cannot strand the walk.
         """
         keep = [m for m in candidates if stored[m]]
         return keep or candidates
 
-    members = _plateau_members(topology, plateau)
+    members = topology.plateau_members()
 
     path = [int(node1)]
     here, came_from = int(node1), -1
@@ -156,10 +163,13 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     while here != node2:
         if steps > nstep_max:
             raise RuntimeError(
-                "The section walk did not reach its end point. This means the two "
-                "end points are not connected through the grid's corner graph -- "
-                "check that the grid's `face_connections` and axis boundary "
-                "conditions describe the topology you expect."
+                "The section walk did not reach its end point. Usually the shortest "
+                "way between the two waypoints leaves the domain (through a wall of a "
+                "non-periodic axis): add an intermediate waypoint that keeps the "
+                "segment inside the grid. Otherwise the end points are not connected "
+                "through the grid's corner graph -- check that the grid's "
+                "`face_connections` and axis boundary conditions describe the "
+                "topology you expect."
             )
         steps += 1
 
@@ -223,21 +233,6 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
         came_from, here = step_from, nxt
 
     return path
-
-
-def _plateau_members(topology, plateau):
-    """Nodes of each plateau, as a dict keyed by plateau label."""
-    cache = getattr(topology, "_plateau_members", None)
-    if cache is not None:
-        return cache
-    order = np.argsort(plateau, kind="stable")
-    labels = plateau[order]
-    starts = np.r_[0, np.flatnonzero(np.diff(labels)) + 1, labels.size]
-    out = {}
-    for lo, hi in zip(starts[:-1], starts[1:]):
-        out[int(labels[lo])] = [int(n) for n in order[lo:hi]]
-    topology._plateau_members = out
-    return out
 
 
 def _shortest_chain(topology, start, end, allowed):

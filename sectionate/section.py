@@ -3,16 +3,6 @@ import xarray as xr
 
 from .gridutils import get_geo_corners, get_facedim
 
-# Two corner indices map to the same physical point on seams that fold Tor wrap (e.g.
-# the bipolar north fold). Geodesic distances below this many metres are treated as
-# the same point: far below any real grid spacing, far above float round-trip error.
-COINCIDENT_TOLERANCE_M = 1.e-3
-
-# Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
-# (radians, for both curve types) are treated as tied and broken deterministically by
-# index, so the path is independent of platform and of travel direction.
-WALK_DEVIATION_ATOL = 1.e-9
-
 # The three curves a section can be asked to follow. "latitude and great circle" is not a
 # curve in its own right: it resolves, segment by segment, to one of the other two (see
 # `_segment_curve`). `grid_section` documents what each one means.
@@ -36,8 +26,14 @@ CONSTANT_LATITUDE_ATOL_DEG = 1.e-6
 HALF_CIRCLE_ATOL_DEG = 1.e-9
 
 class Section():
-    """A named hydrographic section"""
-    def __init__(self, name, coords, children = {}, parent = None):
+    """A named hydrographic section, defined by its waypoints.
+
+    `coords` holds the waypoints as (lon, lat) pairs, and `lons_c`/`lats_c` the same
+    waypoints as arrays. (On a `GriddedSection`, `lons_c`/`lats_c` are instead the grid
+    corners the section was traced on, one per index in `i_c`; `coords` stays the
+    waypoints.)
+    """
+    def __init__(self, name, coords, children = {}, parent = None, curve = "great circle"):
         """Initiate named hydrographic section
 
         Arguments
@@ -59,7 +55,13 @@ class Section():
             This attribute will generally be populated automatically from
             the function `join_sections`.
 
-        parent [Section (default: None)] -- TO DO
+        parent [Section (default: None)] -- the section this one is a child of, set by
+            `join_sections`.
+
+        curve [str (default: "great circle")] -- the curve followed between consecutive
+            waypoints: "great circle", "latitude circle" (all waypoints at one latitude)
+            or "latitude and great circle" (decided per segment). A GriddedSection
+            traces its Section with this curve.
 
         Returns
         -------
@@ -84,7 +86,12 @@ class Section():
                 raise ValueError("If coords is a list, its elements must be (lon,lat) 2-tuples")
         else:
             raise ValueError("coords must be a 2-tuple of lists/arrays or a list of 2-tuples")
-            
+
+        if curve not in CURVES:
+            raise ValueError(f"curve must be one of {', '.join(repr(c) for c in CURVES)}; got {curve!r}.")
+        self.curve = curve
+        self.check_latitudes()
+
         self.children = children.copy() # need this to be a copy or get a recursion error in __repr__...
         self.parent = parent
         self.save = {}
@@ -95,9 +102,24 @@ class Section():
         return self
 
     def update_coords(self, coords):
-        """Update coordinates (including longitude and latitude arrrays)"""
+        """Update coordinates (including longitude and latitude arrays)"""
         self.coords = coords
         self.lons_c, self.lats_c = lonlat_from_coords(self.coords)
+        if hasattr(self, "curve"):
+            self.check_latitudes()
+
+    def check_latitudes(self):
+        """Raise a ValueError if this is a latitude-circle section whose waypoints are not
+        all at one latitude."""
+        lats = lonlat_from_coords(self.coords)[1]
+        if self.curve == "latitude circle" and not all(
+            _is_constant_latitude(lats[0], lat) for lat in lats
+        ):
+            raise ValueError(
+                f"curve='latitude circle' needs all waypoints at the same latitude; got "
+                f"{sorted(set(float(x) for x in lats))}. Use curve='latitude and great circle' "
+                "to follow great circles between waypoints at different latitudes."
+            )
 
     def copy(self):
         """Create a deep copy of the Section instance"""
@@ -105,7 +127,8 @@ class Section():
             self.name,
             self.coords,
             children=self.children,
-            parent=self.parent
+            parent=self.parent,
+            curve=self.curve,
         )
         section.save = self.save.copy()
         return section
@@ -131,6 +154,9 @@ class Section():
 class GriddedSection(Section):
     """Initiate named hydrographic section specific to an ocean model grid
 
+    `coords` keeps the waypoints; `i_c`, `j_c`, `f_c`, `n_c`, `lons_c` and `lats_c` are
+    the traced grid corners, all the same length.
+
     Arguments
     ---------
     section [sectionate.Section] -- named Sectionate section
@@ -140,27 +166,49 @@ class GriddedSection(Section):
     -----------------
     i_c [list or np.ndarray] -- x corner indices
     j_c [list or np.ndarray] -- y corner indices
+    f_c [list or np.ndarray] -- tile (face) index of each corner; required on a
+        multi-tile grid when i_c and j_c are given. Pass what `grid_section` returned.
+        If indices are given, they are used as they are and the section is not traced.
+
+    The curve the section is traced with is the Section's own (`Section(..., curve=...)`).
 
     Returns
     -------
     instance of GriddedSection
     """
-    def __init__(self, section, grid, i_c=None, j_c=None, f_c=None):
+    def __init__(self, section, grid, i_c=None, j_c=None, f_c=None, **kwargs):
+        if "curve" in kwargs:
+            raise ValueError(
+                "The curve of a GriddedSection is the curve of its Section: pass `curve` to "
+                "Section(), not to GriddedSection()."
+            )
         super().__init__(
             section.name,
             section.coords,
             children = section.children,
-            parent = section.parent
+            parent = section.parent,
+            curve = section.curve,
         )
         self.grid = grid
-        if isinstance(i_c, (list, np.ndarray)) & isinstance(j_c, (list, np.ndarray)):
-            self.i_c = np.asarray(i_c, dtype=np.int64)
-            self.j_c = np.asarray(j_c, dtype=np.int64)
-            self.f_c = (np.zeros_like(self.i_c) if f_c is None
-                        else np.asarray(f_c, dtype=np.int64))
+        given = [x is not None for x in (i_c, j_c, f_c)]
+        if any(given):
+            if i_c is None or j_c is None:
+                raise ValueError("Give both `i_c` and `j_c` (and `f_c` on a multi-tile grid), or none of them to trace the section from its waypoints.")
+            if kwargs:
+                raise ValueError(
+                    "GriddedSection got corner indices, so it does not trace the section and "
+                    f"cannot use {sorted(kwargs)}."
+                )
+            self.i_c = np.asarray(i_c, dtype=np.int64).ravel()
+            self.j_c = np.asarray(j_c, dtype=np.int64).ravel()
+            self.f_c = None if f_c is None else np.asarray(f_c, dtype=np.int64).ravel()
+            sizes = {self.i_c.size, self.j_c.size} | ({self.f_c.size} if self.f_c is not None else set())
+            if len(sizes) != 1:
+                raise ValueError("`i_c`, `j_c` and `f_c` must have the same length.")
             self._resolve_nodes()
+            self.lons_c, self.lats_c = _corner_lonlat(self.grid, self.i_c, self.j_c, self.f_c, self.n_c)
         else:
-            self.grid_section()
+            self.grid_section(**kwargs)
 
     def _resolve_nodes(self):
         """Which physical corner each index triple denotes, on this grid.
@@ -172,31 +220,28 @@ class GriddedSection(Section):
         """
         from .topology import corner_topology
         ct = corner_topology(self.grid)
-        if (
-            (self.f_c < 0).any() or (self.f_c >= ct.nf).any()
-            or (self.j_c + ct.t < 0).any() or (self.j_c + ct.t >= ct.nqy).any()
-            or (self.i_c + ct.t < 0).any() or (self.i_c + ct.t >= ct.nqx).any()
-        ):
-            raise ValueError("Section contains indices that are not grid corners.")
-        self.n_c = ct.node_id[self.f_c, self.j_c + ct.t, self.i_c + ct.t]
+        self.n_c = ct.nodes_at(self.i_c, self.j_c, self.f_c)
+        if self.f_c is None:
+            self.f_c = np.zeros_like(self.i_c)
 
     def grid_section(self, **kwargs):
-        """Pass this Section's coordinates to sectionate.grid_section
-
-        Arguments
-        ---------
-        grid
+        """Pass this Section's coordinates to sectionate.grid_section, on this
+        GriddedSection's grid, and store the result.
 
         Keyword Arguments
         -----------------
-        **kwargs passed directly to sectionate.grid_section
+        **kwargs passed directly to sectionate.grid_section. The curve is not one of
+            them: it is set on the Section (`Section(..., curve=...)`).
         """
-        out = grid_section(
-            self.grid,
-            self.lons_c,
-            self.lats_c,
-            **kwargs
-        )
+        if "curve" in kwargs:
+            raise ValueError(
+                "The curve of a GriddedSection is the curve of its Section: pass `curve` to "
+                "Section(), not to GriddedSection.grid_section()."
+            )
+        # Trace from the waypoints, not from `lons_c`/`lats_c`, which after a first trace
+        # hold the gridded corners.
+        lons, lats = lonlat_from_coords(self.coords)
+        out = grid_section(self.grid, lons, lats, curve=self.curve, **kwargs)
         self.i_c, self.j_c, self.f_c, self.lons_c, self.lats_c = out
         self._resolve_nodes()
         return out
@@ -252,10 +297,23 @@ def join_sections(name, *sections, **kwargs):
         raise ValueError("first argument (name) must be a str.")
     elif any([not(isinstance(s, Section)) for s in sections]):
         raise ValueError("all positional arguments after the first must be instances of Section")
+    elif any(isinstance(s, GriddedSection) for s in sections):
+        raise TypeError(
+            "join_sections joins (and may reverse) waypoint Sections; it cannot keep a "
+            "GriddedSection's corner indices in step. Join the Sections first, then grid "
+            "the result with GriddedSection."
+        )
     align = kwargs["align"] if "align" in kwargs else True
     extend = kwargs["extend"] if "extend" in kwargs else False
-    
-    section = Section(name, sections[0].coords)
+
+    curves = {s.curve for s in sections}
+    if len(curves) > 1:
+        raise ValueError(
+            f"Cannot join sections that follow different curves: {sorted(curves)}. Give them "
+            "all the same `curve` (note that 'latitude and great circle' follows a latitude "
+            "circle between waypoints at the same latitude)."
+        )
+    section = Section(name, sections[0].coords, curve=curves.pop())
     if len(sections) > 1:
         for i, s in enumerate(sections[1:], start=1):
             if not(align):
@@ -267,9 +325,19 @@ def join_sections(name, *sections, **kwargs):
                     extend=extend
                 )
 
+            reversed_so_far = (
+                align and section.coords != section.coords[::-1]
+                and align_coords(section.coords, s.coords)[0] == section.coords[::-1]
+            )
+            if i > 1 and reversed_so_far:
+                # Aligning reversed the joined section so far; reverse its children with it,
+                # so every child keeps running the same way as the parent.
+                for child in section.children.values():
+                    child.update_coords(child.coords[::-1])
+                section.children = dict(reversed(list(section.children.items())))
             s.update_coords(coords2)
             section.update_coords(coords1 + coords2)
-            
+
             if i == 1:
                 sections[0].update_coords(coords1)
                 section.children[sections[0].name] = sections[0]
@@ -277,14 +345,15 @@ def join_sections(name, *sections, **kwargs):
             
     return section
         
-def grid_section(grid, lons, lats, curve="great circle"):
+def grid_section(grid, lons, lats, curve="great circle", **removed):
     """
     Compute composite section along model `grid` velocity faces that approximates paths
     between consecutive points defined by (lons, lats).
 
     The grid topology is inferred entirely from the `grid` metadata: each axis' `padding`
-    condition ("periodic" wraps, otherwise clip) for single-tile grids, and `face_connections`
-    for multi-tile grids (e.g. the lat-lon-cap or cubed-sphere).
+    ("periodic" wraps; {"fold": "corner"} or {"fold": "center"} is a tripolar fold with an
+    F- or T-point pivot, as in MOM6; anything else is a wall), and `face_connections` for
+    multi-tile grids (e.g. the lat-lon-cap or cubed-sphere).
 
     Parameters
     ----------
@@ -322,6 +391,14 @@ def grid_section(grid, lons, lats, curve="great circle"):
         zeros there rather than absent -- the shape of the answer does not depend on
         the shape of the grid.
     """
+    if "topology" in removed:
+        raise ValueError(
+            "grid_section no longer takes `topology`: since sectionate 0.4 it is read from "
+            "the xgcm.Grid itself. Declare a zonally periodic axis with padding='periodic' and "
+            "a tripolar fold with padding={'Y': {'fold': ...}} (xgcm >= 0.10.1) instead."
+        )
+    if removed:
+        raise TypeError(f"grid_section got unexpected keyword arguments {sorted(removed)}.")
     from .topology import corner_topology
     from .walk import find_closest_corner, infer_grid_path, native_path
 
@@ -337,6 +414,8 @@ def grid_section(grid, lons, lats, curve="great circle"):
 
     if len(lons) != len(lats):
         raise ValueError("lons and lats should have the same length")
+    if len(lons) < 2:
+        raise ValueError("A section needs at least two waypoints.")
 
     nodes = []
     for k in range(len(lons) - 1):
@@ -367,6 +446,26 @@ def grid_section(grid, lons, lats, curve="great circle"):
     return i_c, j_c, f_c, lons_c, lats_c
 
 
+def _corner_lonlat(grid, i_c, j_c, f_c, n_c):
+    """Coordinates of the corners (f_c, j_c, i_c): as stored where the arrays hold that
+    index (so a seam's spelling keeps its own longitude, as `grid_section` reports it),
+    and from the corner topology for a corner the arrays leave out."""
+    from .topology import corner_topology
+    topology = corner_topology(grid)
+    geo = get_geo_corners(grid)
+    glon, glat = geo["X"].values, geo["Y"].values
+    lons = np.asarray(topology.node_lon[n_c], dtype=float).copy()
+    lats = np.asarray(topology.node_lat[n_c], dtype=float).copy()
+    ny, nx = glon.shape[-2:]
+    stored = (j_c >= 0) & (j_c < ny) & (i_c >= 0) & (i_c < nx)
+    if glon.ndim == 2:
+        lons[stored], lats[stored] = glon[j_c[stored], i_c[stored]], glat[j_c[stored], i_c[stored]]
+    else:
+        idx = (f_c[stored], j_c[stored], i_c[stored])
+        lons[stored], lats[stored] = glon[idx], glat[idx]
+    return lons, lats
+
+
 def _check_supported_topology(grid):
     """
     Raise if the multi-tile `grid` describes a topology sectionate cannot trace a section on.
@@ -382,10 +481,9 @@ def _check_supported_topology(grid):
     north fold as ``padding={"Y": {"fold": ...}}`` on a single-tile grid. sectionate handles
     both of those natively.
 
-    A grid can still prove unsupported once its corner graph is actually built -- a corner that
-    ends up with more than four neighbours, or a staggered grid whose seam corners are stored on
-    no face, for instance. Those are rejected there, each with its own reason; see
-    `sectionate.topology.CornerTopology`.
+    A grid can still prove unsupported once its corner graph is actually built -- for instance a
+    set of `face_connections` that glues two corners of one face together. Those cases raise
+    there, each with its own reason; see `sectionate.topology.CornerTopology`.
     """
     facedim = grid._facedim
     connections = (getattr(grid, "_face_connections", None) or {}).get(facedim, {})
@@ -486,7 +584,11 @@ def _check_segment_span(lon1, lat1, lon2, lat2, curve):
 def find_closest_grid_point(lon, lat, gridlon, gridlat):
     """
     Find integer indices of closest grid point in grid of coordinates
-    (gridlon, gridlat), for a given point (lon, at).
+    (gridlon, gridlat), for a given point (lon, lat).
+
+    A standalone helper for plain coordinate arrays. `grid_section` does not use it:
+    it snaps waypoints to corners with `sectionate.walk.find_closest_corner`, which
+    works on the grid's corner topology and so also on multi-tile grids.
 
     PARAMETERS:
     -----------

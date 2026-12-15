@@ -37,17 +37,21 @@ has a slot even where the native arrays drop a row. `native_of` maps a slot back
 the native index that stores it, where one does.
 """
 
+from collections.abc import Mapping
+from typing import NamedTuple, Optional
+
 import numpy as np
 import xarray as xr
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 
-try:  # xgcm >= 0.10.1
-    from xgcm.padding import _is_fold_padding, _seam_partner_indices, _resolve_pivot
-except ImportError:  # pragma: no cover - keeps `import sectionate` working
-    _is_fold_padding = _seam_partner_indices = _resolve_pivot = None
-
 from .gridutils import corner_position, get_facedim, get_geo_corners
+
+EARTH_RADIUS_M = 6.371e6
+
+# Corners closer than this many metres sit at the same place (see `plateau_labels`):
+# far below any real grid spacing, far above floating-point round-off.
+COINCIDENT_TOLERANCE_M = 1.e-3
 
 
 def _faced(da, dims, facedim):
@@ -55,7 +59,6 @@ def _faced(da, dims, facedim):
     if facedim is None:
         return da.transpose(*dims).values[None, ...]
     return da.transpose(facedim, ..., *dims).values
-
 
 
 def _lonlat_to_xyz(lon, lat):
@@ -66,6 +69,21 @@ def _lonlat_to_xyz(lon, lat):
     return np.stack(
         [np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1
     )
+
+
+class StoredFace(NamedTuple):
+    """
+    One native storage of the velocity face between two adjacent corners (see
+    `CornerTopology.edge_velocities`).
+    """
+    var: str                  # "U" (an X-direction velocity) or "V" (a Y-direction one)
+    face: int                 # the tile it is stored on
+    j: int                    # its native index on that tile
+    i: int
+    to_cell: Optional[int]    # global id of the tracer cell its positive direction points to,
+    from_cell: Optional[int]  # ... and from, in its own tile's frame (None: off the tile)
+    step: tuple               # the step (dJ, dI) between the two corners, in that frame
+    slots: tuple              # the two corner slots (face, J, I) it was read from
 
 
 class Identification:
@@ -97,25 +115,6 @@ class Identification:
 
     def __repr__(self):
         return f"<Identification {self.name!r}: {self.a.shape[0]} slot pairs>"
-
-
-def _seam_or_fill(padding):
-    """
-    The padding to use when a halo must contain a *real* neighbour or nothing.
-
-    Only a genuine seam supplies a neighbouring cell: a periodic wrap, a bipolar
-    fold, or a `face_connections` gluing (which `xgcm` applies regardless of this
-    value). Every other boundary is a wall and is padded with NaN, so that nothing
-    downstream mistakes a wall for a connection. In particular ``"extend"`` must not
-    survive: it *replicates* the edge cell, inventing a neighbour where there is
-    none.
-    """
-    if padding == "periodic":
-        return "periodic"
-    if _is_fold_padding is not None and _is_fold_padding(padding):
-        return padding
-    return "fill"
-
 
 
 class CornerTopology:
@@ -241,41 +240,49 @@ class CornerTopology:
         """
         The identification a declared bipolar fold makes along its seam row.
 
-        The seam row is the *high* edge of the fold axis, and it is glued to itself:
-        corner `I` is the same point as its mirror about the pole. The mirror is
-        taken straight from `xgcm`'s own fold padding, so a fold means exactly the
-        same thing here as it does when `xgcm` fills a halo across it.
+        A fold is declared in xgcm as an axis padding such as
+        ``padding={"X": "periodic", "Y": {"fold": "corner"}}``: the fold axis is the
+        one whose padding names a ``"fold"`` pivot, and the seam runs along the other
+        (periodic) axis. The seam row is the *high* edge of the fold axis. With the
+        pole on a corner row (an F- or V-point pivot) it is glued to itself: corner
+        ``K`` along it is the same point as its mirror about the pole,
+        ``fold_mirror(K)``. With the pole on a row of cell centres (a T- or U-point
+        pivot, as in NEMO's ORCA grids) the fold runs through the top row of cells,
+        and the top corner row is the row below it, mirrored.
         """
         out = []
-        if _is_fold_padding is None:
-            return out
-        folds = getattr(self.grid, "_folds", None) or {}
-        for fold_axis, info in folds.items():
-            seam_axis = info["seam_axis"]
-            pivot = _resolve_pivot(info["pivot"], fold_axis, seam_axis)
-            if fold_axis == "Y" and seam_axis == "X":
+        for fold_axis, seam_axis in (("Y", "X"), ("X", "Y")):
+            if fold_axis not in self.grid.axes:
+                continue
+            padding = self.grid.axes[fold_axis].padding
+            if not (isinstance(padding, Mapping) and "fold" in padding):
+                continue
+            pivot_on_seam = _pivot_kind_on_seam(padding["fold"], seam_axis)
+            pivot_on_fold = _pivot_kind(padding["fold"], fold_axis, "fold")
+            if fold_axis == "Y":
                 seam_len, fold_hi = self.nqx, self.nqy - 1
-                mk = lambda K, M: (
-                    np.stack([np.zeros_like(K), np.full_like(K, fold_hi), K], -1),
-                    np.stack([np.zeros_like(M), np.full_like(M, fold_hi), M], -1),
-                )
-            elif fold_axis == "X" and seam_axis == "Y":
+                def slots(K, row):
+                    return np.stack([np.zeros_like(K), np.full_like(K, row), K], -1)
+            else:
                 seam_len, fold_hi = self.nqy, self.nqx - 1
-                mk = lambda K, M: (
-                    np.stack([np.zeros_like(K), K, np.full_like(K, fold_hi)], -1),
-                    np.stack([np.zeros_like(M), M, np.full_like(M, fold_hi)], -1),
+                def slots(K, row):
+                    return np.stack([np.zeros_like(K), K, np.full_like(K, row)], -1)
+            if (seam_len - 1) % 2:
+                # The fold pairs each column with its mirror about two poles half a
+                # circle apart, which needs an even number of cells along the seam.
+                raise ValueError(
+                    f"A bipolar fold on {fold_axis} needs an even number of cells along "
+                    f"its seam ({seam_axis}), but this grid has {seam_len - 1}."
                 )
-            else:  # pragma: no cover - xgcm only builds X/Y folds
-                raise NotImplementedError(
-                    f"A fold on axis {fold_axis!r} with seam axis {seam_axis!r} is "
-                    "not supported."
-                )
-            # The lattice is 'outer' whatever the native staggering, so the mirror
-            # is the 'outer' one.
-            partner = _seam_partner_indices("outer", pivot["seam"], seam_len)
             K = np.arange(seam_len)
-            a, b = mk(K, partner.astype(K.dtype))
-            out.append(Identification(a, b, name=f"fold {fold_axis}"))
+            mirror = fold_mirror(K, seam_len, pivot_on_seam)
+            # Where the pole sits on a corner row (F or V pivot), that top corner row is
+            # the fold line and is glued to itself. Where it sits on a row of cell
+            # centres (T or U pivot), the fold line runs through the top row of cells,
+            # so the corner row above it is the corner row below it, mirrored.
+            partner_row = fold_hi if pivot_on_fold == "edge" else fold_hi - 1
+            out.append(Identification(slots(K, fold_hi), slots(mirror, partner_row),
+                                      name=f"fold {fold_axis}"))
         return out
 
     # ------------------------------------------- multi-tile seam identifications
@@ -612,7 +619,7 @@ class CornerTopology:
 
     # -------------------------------------------------------------- plateaus
 
-    def plateau_labels(self, tolerance_m=1e-3):
+    def plateau_labels(self, tolerance_m=COINCIDENT_TOLERANCE_M):
         """
         Group corners that are distinct but sit at the same place.
 
@@ -638,7 +645,7 @@ class CornerTopology:
         xa = _lonlat_to_xyz(lon[a], lat[a])
         xb = _lonlat_to_xyz(lon[b], lat[b])
         chord = np.full(a.shape, np.inf)
-        chord[ok] = np.linalg.norm(xa[ok] - xb[ok], axis=-1) * 6.371e6
+        chord[ok] = np.linalg.norm(xa[ok] - xb[ok], axis=-1) * EARTH_RADIUS_M
         deg = chord < tolerance_m
         if deg.any():
             g = coo_matrix(
@@ -652,13 +659,26 @@ class CornerTopology:
         self._plateau_cache = (key, labels)
         return labels
 
+    def plateau_members(self):
+        """The nodes of each plateau (see `plateau_labels`), as a dict keyed by plateau label."""
+        if getattr(self, "_plateau_members_cache", None) is None:
+            plateau = self.plateau_labels()
+            order = np.argsort(plateau, kind="stable")
+            labels = plateau[order]
+            starts = np.r_[0, np.flatnonzero(np.diff(labels)) + 1, labels.size]
+            self._plateau_members_cache = {
+                int(labels[lo]): [int(n) for n in order[lo:hi]]
+                for lo, hi in zip(starts[:-1], starts[1:])
+            }
+        return self._plateau_members_cache
+
     # ------------------------------------------------------ edges -> velocities
 
     def edge_velocities(self, node_a, node_b):
         """
         Every native storage of the velocity face between two adjacent corner nodes.
 
-        Each entry is ``(var, face, j, i, to_cell, from_cell, step, slots)``: the
+        Each entry is a `StoredFace` ``(var, face, j, i, to_cell, from_cell, step, slots)``: the
         velocity component and its native index, the global tracer-cell ids its
         positive direction points to and from *in its own face's frame*, the step
         ``(dJ, dI)`` from `node_a` to `node_b` in that same frame, and the pair of
@@ -701,14 +721,14 @@ class CornerTopology:
                     i = I - t
                     if 0 <= i < self.nxq and 0 <= jc < Nyc:
                         out.append(
-                            ("U", f, jc, i, gid(jc, I), gid(jc, I - 1), step, slots)
+                            StoredFace("U", f, jc, i, gid(jc, I), gid(jc, I - 1), step, slots)
                         )
                 else:             # a horizontal lattice edge: a Y-direction velocity
                     J, ic = Ja, min(Ia, Ib)
                     j = J - t
                     if 0 <= j < self.nyq and 0 <= ic < Nxc:
                         out.append(
-                            ("V", f, j, ic, gid(J, ic), gid(J - 1, ic), step, slots)
+                            StoredFace("V", f, j, ic, gid(J, ic), gid(J - 1, ic), step, slots)
                         )
         return out
 
@@ -762,10 +782,39 @@ class CornerTopology:
         self._handed = handed
         return handed
 
-    def cells_of_edge(self, node_a, node_b):
-        """The (up to two) tracer cells an edge separates, as global ids."""
-        shared = set(self._cells_around(node_a)) & set(self._cells_around(node_b))
-        return {(f * self.Nyc + j) * self.Nxc + i for f, j, i in shared}
+    def edge_cells(self, node_a, node_b):
+        """
+        The tracer cells on either side of the edge from `node_a` to `node_b`, as
+        native `(face, j, i)` indices: two for an interior edge, including one that
+        runs along a periodic boundary, a fold or a tile seam, and one for an edge
+        on a wall. A cell stored twice (the top row of a T- or U-point fold) counts once.
+        """
+        shared = sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+        # One physical cell can be stored twice: across a T- or U-point fold the top row
+        # of cells is its own mirror image. Two stored cells with the same four corners
+        # are the same cell; keep its first spelling.
+        cells, seen = [], set()
+        for cell in shared:
+            corners = self._cell_corners(cell)
+            if corners not in seen:
+                seen.add(corners)
+                cells.append(cell)
+        if not 1 <= len(cells) <= 2:
+            raise ValueError(
+                f"The edge between corners {node_a} and {node_b} borders {len(cells)} cells, "
+                "not one or two; the grid is too small along a periodic axis, or the two "
+                "corners are not neighbours."
+            )
+        return cells
+
+    def _cell_corners(self, cell):
+        """The physical corners (node ids) of the stored cell `(face, j, i)`, as a set."""
+        f, j, i = cell
+        return frozenset(int(self.node_id[f, j + dj, i + di]) for dj in (0, 1) for di in (0, 1))
+
+    def _cells_of_edge(self, node_a, node_b):
+        """The (one or two) tracer cells an edge separates, as global ids."""
+        return {(f * self.Nyc + j) * self.Nxc + i for f, j, i in self.edge_cells(node_a, node_b)}
 
     def padded_transports(self, u, v):
         """
@@ -845,7 +894,7 @@ class CornerTopology:
                     nB = int(self.node_id[f, jc + 1, I])
                     # `+x` points from the cell on the slot's low side to the high
                     own = gid(f, jc, I if I == 0 else I - 1)
-                    other = (self.cells_of_edge(nA, nB) - {own} - {None})
+                    other = (self._cells_of_edge(nA, nB) - {own} - {None})
                     other = next(iter(other)) if other else None
                     Uo[f, jc, I] = (
                         value(nA, nB, own, other) if I == 0
@@ -856,13 +905,48 @@ class CornerTopology:
                     nA = int(self.node_id[f, J, ic])
                     nB = int(self.node_id[f, J, ic + 1])
                     own = gid(f, J if J == 0 else J - 1, ic)
-                    other = (self.cells_of_edge(nA, nB) - {own} - {None})
+                    other = (self._cells_of_edge(nA, nB) - {own} - {None})
                     other = next(iter(other)) if other else None
                     Vo[f, J, ic] = (
                         value(nA, nB, own, other) if J == 0
                         else value(nA, nB, other, own)
                     )
         return Uo, Vo
+
+    # ----------------------------------------------------------- native input
+
+    def nodes_at(self, i_c, j_c, f_c=None):
+        """
+        The node (physical corner) that each native corner index `(f_c, j_c, i_c)`
+        denotes.
+
+        `f_c` may be left out only on a single-tile grid, where every index is on
+        face 0. On a multi-tile grid the same `(j, i)` exists on every tile, so
+        guessing a face would silently read the wrong tile: it raises instead.
+        """
+        i_c = np.asarray(i_c, dtype=np.int64)
+        j_c = np.asarray(j_c, dtype=np.int64)
+        if f_c is None:
+            if not self.single_tile:
+                raise ValueError(
+                    f"This grid has {self.nf} tiles, so the section's tile index `f_c` "
+                    "is needed along with `i_c` and `j_c`: the same (j, i) exists on "
+                    "every tile. Pass the `f_c` that `grid_section` returned."
+                )
+            f_c = np.zeros_like(i_c)
+        f_c = np.asarray(f_c, dtype=np.int64)
+        J, I = j_c + self.t, i_c + self.t
+        outside = (
+            (f_c < 0) | (f_c >= self.nf) | (J < 0) | (J >= self.nqy) | (I < 0) | (I >= self.nqx)
+        )
+        if outside.any():
+            k = int(np.flatnonzero(outside)[0])
+            raise ValueError(
+                f"Section point {k}, (f, j, i) = ({int(f_c[k])}, {int(j_c[k])}, {int(i_c[k])}), "
+                f"is not a corner of this grid, whose corner indices run over f < {self.nf}, "
+                f"{-self.t} <= j < {self.nqy - self.t} and {-self.t} <= i < {self.nqx - self.t}."
+            )
+        return self.node_id[f_c, J, I]
 
     # ----------------------------------------------------------- native output
 
@@ -948,7 +1032,7 @@ class CornerTopology:
             if hi - lo < 2:
                 continue
             block = pts[lo:hi]
-            d = np.linalg.norm(block - block[0], axis=1).max() * 6.371e6
+            d = np.linalg.norm(block - block[0], axis=1).max() * EARTH_RADIUS_M
             if d > worst:
                 worst, worst_node = float(d), int(lab[lo])
         if worst > tolerance_m:
@@ -989,15 +1073,14 @@ def declare_identifications(grid, identifications):
     return ct
 
 
-def corner_topology(grid, identifications=None):
+def corner_topology(grid):
     """
     The `CornerTopology` of `grid`, cached on the grid instance.
 
     Resolving the topology touches every corner of the grid once, so it is worth
-    reusing across the several places in a section's life that need it.
+    reusing across the several places in a section's life that need it. To add
+    identifications the grid's metadata cannot express, use `declare_identifications`.
     """
-    if identifications:
-        return CornerTopology(grid, identifications=identifications)
     cached = getattr(grid, "_sectionate_corner_topology", None)
     if cached is None:
         cached = CornerTopology(grid)
@@ -1043,7 +1126,55 @@ def _tangential_is_forward(axis, side, axis2, side2):
     return _rot90(tan1, k) == tan2
 
 
+def fold_mirror(K, seam_len, pivot_on_seam):
+    """
+    The corner across a bipolar fold from corner `K` of the seam row.
 
+    On the 'outer' lattice the seam row has `seam_len` corner slots, the last of
+    which repeats the first (the periodic wrap), so it spans ``n = seam_len - 1``
+    cells. Mirroring about the pole sends corner ``K`` to ``(c - K) mod n``, where
+    ``c = 0`` when the pole sits on a corner along the seam (an F- or U-point pivot)
+    and ``c = 1`` when it sits on a cell centre (a T- or V-point pivot).
+
+    This is the mirror xgcm uses when it pads a halo across the fold (for the
+    'outer' position), so a fold means the same thing here as it does there; a
+    test checks the two agree.
+    """
+    c = 0 if pivot_on_seam == "edge" else 1
+    return (c - np.asarray(K)) % (seam_len - 1)
+
+
+# Where the pole of each named fold pivot sits, along the seam (X) and the fold (Y)
+# axis: on a cell edge/corner ("edge") or a cell centre ("center"). As in xgcm.
+_PIVOT_KINDS = {
+    "center": {"seam": "center", "fold": "center"}, "t": {"seam": "center", "fold": "center"},
+    "corner": {"seam": "edge", "fold": "edge"}, "f": {"seam": "edge", "fold": "edge"},
+    "u": {"seam": "edge", "fold": "center"},
+    "v": {"seam": "center", "fold": "edge"},
+}
+
+
+def _pivot_kind(pivot, axis, role):
+    """
+    Whether a fold's pole sits on a corner/edge ("edge") or a cell centre ("center")
+    along `axis`, which plays `role` ("seam" or "fold"), from xgcm's fold pivot
+    declaration: a name (T/center, F/corner, U, V) or an explicit ``{axis: position}``
+    mapping, where an axis left out is "center", as in xgcm.
+    """
+    if isinstance(pivot, str):
+        if pivot.lower() not in _PIVOT_KINDS:
+            raise ValueError(
+                f"Unknown fold pivot {pivot!r}; expected one of {sorted(_PIVOT_KINDS)} or an "
+                "{axis: position} mapping, as xgcm accepts."
+            )
+        return _PIVOT_KINDS[pivot.lower()][role]
+    position = dict(pivot).get(axis, "center")
+    return "center" if position == "center" else "edge"
+
+
+def _pivot_kind_on_seam(pivot, seam_axis):
+    """Where a fold's pole sits along the seam axis (see `_pivot_kind`)."""
+    return _pivot_kind(pivot, seam_axis, "seam")
 
 
 def _corner_coord_dict(grid):

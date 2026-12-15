@@ -23,8 +23,9 @@ def _latlon_grid(vertical_axis=False):
         "xh": np.arange(nx) + 0.5, "yh": np.arange(ny) + 0.5,
         "geolon_c": (("yq", "xq"), lon.astype(float)),
         "geolat_c": (("yq", "xq"), lat.astype(float)),
-        "geolon": (("yh", "xh"), lon.astype(float)),
-        "geolat": (("yh", "xh"), lat.astype(float)),
+        # 'right' staggering: corner (j, i) is the north-east corner of cell (j, i).
+        "geolon": (("yh", "xh"), lon - 0.5),
+        "geolat": (("yh", "xh"), lat - 0.5),
     })
     coords = {"X": {"center": "xh", "right": "xq"}, "Y": {"center": "yh", "right": "yq"}}
     if vertical_axis:
@@ -58,6 +59,63 @@ def test_grid_section_on_grid_with_vertical_axis():
         np.testing.assert_array_equal(a, b)
 
 
+def test_horizontal_fields_on_grid_with_vertical_axis():
+    """MOM6-community/sectionate#52 and hdrake/regionate#24: a horizontal (2D) field on a
+    grid that also registers a vertical axis -- a sea-surface height, a depth mask, a
+    vertically integrated transport -- gives the same transports and tracer section as
+    on the horizontal-only grid, as do 3D fields."""
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    from sectionate.tracers import extract_tracer
+    rng = np.random.default_rng(52)
+    ny, nx = lat.shape
+    fields = {
+        "u2": (("yh", "xq"), rng.random((ny, nx))), "v2": (("yq", "xh"), rng.random((ny, nx))),
+        "T2": (("yh", "xh"), rng.random((ny, nx))),
+        "u3": (("z_l", "yh", "xq"), rng.random((2, ny, nx))),
+        "v3": (("z_l", "yq", "xh"), rng.random((2, ny, nx))),
+        "T3": (("z_l", "yh", "xh"), rng.random((2, ny, nx))),
+    }
+    plain, with_z = _latlon_grid(), _latlon_grid(vertical_axis=True)
+    with_z._ds = with_z._ds.assign(fields)
+    plain._ds = plain._ds.assign({k: v for k, v in fields.items() if k.endswith("2")})
+    lons, lats = [10., 40., 40., 10.], [-10., -10., 20., -10.]
+    i_c, j_c, f_c, _, _ = grid_section(with_z, lons, lats)
+
+    def outputs(grid, d):
+        conv = convergent_transport(grid, i_c, j_c, f_c=f_c, utr=f"u{d}", vtr=f"v{d}")
+        tracer = extract_tracer(f"T{d}", grid, i_c, j_c, f_c=f_c)
+        return conv["conv_mass_transport"].values, tracer.values
+
+    for a, b in zip(outputs(plain, 2), outputs(with_z, 2)):
+        np.testing.assert_array_equal(a, b)
+    conv3, tracer3 = outputs(with_z, 3)
+    assert conv3.shape[0] == 2 and tracer3.shape[0] == 2
+    # Each layer of the 3D result is the 2D result for that layer's fields.
+    for k in range(2):
+        layer = _latlon_grid()
+        layer._ds = layer._ds.assign({
+            f"{n}2": (fields[f"{n}3"][0][1:], fields[f"{n}3"][1][k]) for n in "uvT"})
+        conv2, tracer2 = outputs(layer, 2)
+        np.testing.assert_array_equal(conv3[k], conv2)
+        np.testing.assert_array_equal(tracer3[k], tracer2)
+
+
+def test_open_or_closed_is_decided_by_corner_not_by_stored_coordinates():
+    """Found in review: on a 'right' grid the corner row j_c = -1 is real but not stored, and
+    reading its coordinates with a plain `isel(-1)` wrapped to the last row, so this open
+    meridional section looked closed and got no warning."""
+    from sectionate.transports import convergent_transport
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    j_c = np.arange(-1, ny)
+    i_c = np.full_like(j_c, 1)
+    with pytest.warns(UserWarning, match="section is open"):
+        convergent_transport(grid, i_c, j_c, utr="u", vtr="v")
+
+
 def test_distance_on_unit_sphere():
     from sectionate.section import distance_on_unit_sphere
 
@@ -74,6 +132,54 @@ def test_distance_on_unit_sphere():
     assert np.isclose(d, np.pi/2, atol=1.e-14)
     d = distance_on_unit_sphere(180, 45, 180, 0, R=1.)
     assert np.isclose(d, np.pi/4, atol=1.e-14)
+
+
+def _xyz(lon, lat):
+    lon, lat = np.deg2rad(lon), np.deg2rad(lat)
+    return np.stack([np.cos(lat)*np.cos(lon), np.cos(lat)*np.sin(lon), np.sin(lat)], -1)
+
+
+@pytest.mark.parametrize("method", [None, "vincenty", "haversine", "law of cosines"])
+def test_distance_on_unit_sphere_random_pairs(method):
+    """Random pairs against the arc from the 3D chord between the two unit vectors,
+    2 arcsin(|p - q| / 2) -- a formula none of the methods uses."""
+    from sectionate.section import distance_on_unit_sphere
+    rng = np.random.default_rng(0)
+    lon1, lon2 = rng.uniform(-360., 360., (2, 2000))
+    lat1, lat2 = np.rad2deg(np.arcsin(rng.uniform(-1., 1., (2, 2000))))
+    want = 2*np.arcsin(np.linalg.norm(_xyz(lon1, lat1) - _xyz(lon2, lat2), axis=-1)/2)
+    kw = {} if method is None else {"method": method}
+    # arccos loses precision near 0 and pi; the others are good to round-off
+    tol = 1e-7 if method == "law of cosines" else 1e-12
+    np.testing.assert_allclose(distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=1., **kw),
+                               want, rtol=0, atol=tol)
+    np.testing.assert_allclose(distance_on_unit_sphere(lon1, lat1, lon2, lat2, R=6.371e6, **kw),
+                               6.371e6*want, rtol=0, atol=6.371e6*tol)
+
+
+def test_spherical_angle():
+    """Known angles, then random triangles against the difference of the initial
+    bearings of A->B and A->C (computed independently, from the tangent plane at A)."""
+    from sectionate.section import spherical_angle
+    assert np.isclose(spherical_angle(0., 0., 10., 0., 0., 10.), np.pi/2)     # east vs north
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 90., 0.), np.pi/2)     # octant, at the pole
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 45., 0.), np.pi/4)     # meridians 45 apart
+    assert np.isclose(spherical_angle(0., 90., 0., 0., 180., 10.), np.pi)     # opposite meridians
+    assert np.isclose(spherical_angle(10., 0., 20., 0., 0., 0.), np.pi)       # straight on, both ways
+    assert spherical_angle(10., 0., 20., 0., 30., 0.) == pytest.approx(0., abs=1e-6)  # same way (law of cosines: ~1e-8)
+    assert spherical_angle(5., 5., 5., 5., 30., 0.) == 0.                     # degenerate arc
+
+    rng = np.random.default_rng(1)
+    for _ in range(500):
+        lonA, lonB, lonC = rng.uniform(-180., 180., 3)
+        latA, latB, latC = np.rad2deg(np.arcsin(rng.uniform(-0.95, 0.95, 3)))
+        A, B, C = _xyz(lonA, latA), _xyz(lonB, latB), _xyz(lonC, latC)
+        tB, tC = B - A*(A @ B), C - A*(A @ C)                 # tangents at A towards B, C
+        if min(np.linalg.norm(tB), np.linalg.norm(tC)) < 1e-3:
+            continue                                          # B or C (anti)podal to A
+        want = np.arccos(np.clip(tB @ tC/np.linalg.norm(tB)/np.linalg.norm(tC), -1., 1.))
+        got = spherical_angle(lonA, latA, lonB, latB, lonC, latC)
+        assert got == pytest.approx(want, abs=1e-7)
 
 
 def test_find_closest_grid_point():
@@ -150,6 +256,45 @@ def test_crossing_the_periodic_seam_emits_one_face_per_cell_crossed():
     assert skipped == [k for k in range(len(i) - 1) if nodes[k] == nodes[k + 1]]
 
 
+def test_crossing_the_periodic_seam_against_geography():
+    """
+    The same seam crossing, checked without the corner topology: the faces are the
+    distinct one-degree edges between geographically distinct consecutive corners (ten
+    from 355E to 5E), and the transport through them is the northward v summed over
+    the ten cells north of the 0N corner row they bound -- the cell whose east edge is
+    at longitude L being column L mod 360 on this 'right' grid -- positive to the left
+    of eastward travel and negative heading west.
+    """
+    import warnings
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    rng = np.random.default_rng(1)
+    v = rng.standard_normal((ny, nx))
+    grid._ds["u"] = (("yh", "xq"), rng.standard_normal((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), v)
+    i, j, f, lons, lats = grid_section(grid, [355., 5.], [0., 0.])
+    assert np.all(lats == 0.)
+    steps = [(a % 360., b % 360.) for a, b in zip(lons[:-1], lons[1:]) if a % 360. != b % 360.]
+    edges = {tuple(sorted(st)) for st in steps}
+    assert len(edges) == len(steps) == 10                       # no edge counted twice
+    assert all(min(abs(a - b), 360. - abs(a - b)) == 1. for a, b in steps)
+
+    row = int(np.flatnonzero(lat[:, 0] == 0.)[0])               # the 0N corner row
+    east_edges = [int(round(max(a, b) if abs(a - b) == 1. else 0.)) % 360 for a, b in edges]
+    want = v[row, east_edges].sum()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")                         # open section
+        out = convergent_transport(grid, i, j, f_c=f, utr="u", vtr="v")
+        back = convergent_transport(grid, i[::-1], j[::-1], f_c=f[::-1], utr="u", vtr="v")
+    assert out["conv_mass_transport"].size == 10
+    assert set(out["dir"].values) == {"V"}
+    assert float(out["conv_mass_transport"].sum()) == pytest.approx(want, abs=1e-12)
+    assert float(back["conv_mass_transport"].sum()) == pytest.approx(-want, abs=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # Curves. Ported from sectionate v0.3.6, where they exercised `infer_grid_path`
 # and `infer_grid_path_from_geo` on index and coordinate arrays; here the same
@@ -184,9 +329,6 @@ def test_latitude_circle_needs_equal_latitudes():
         grid_section(_latlon_grid(), [0., 50.], [20., 30.], curve="latitude circle")
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
-    "section cannot carry the curve it follows, nor validate it when it is defined."))
 def test_section_latitude_circle_needs_equal_latitudes():
     from sectionate.section import Section
 
@@ -236,10 +378,6 @@ def test_latitude_circle_between_rows_ends_at_its_end_point():
         assert int(b) in ct.neighbors(int(a))   # each step to a neighbour
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
-    "misspelt curve cannot be rejected when the section is defined. (`grid_section` does "
-    "reject it: see test_section_cornercases.py::test_unknown_curve_is_rejected.)"))
 def test_section_unknown_curve_raises():
     from sectionate.section import Section
 
@@ -247,10 +385,6 @@ def test_section_unknown_curve_raises():
         Section("s", ([0., 50.], [20., 20.]), curve="latitude-circle")
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so "
-    "`join_sections` has no curve to keep, and cannot refuse to join sections that follow "
-    "different curves."))
 def test_join_sections_keeps_the_curve():
     from sectionate.section import Section, join_sections
 
@@ -264,3 +398,78 @@ def test_join_sections_keeps_the_curve():
     south = Section("south", ([50., 100.], [30., 30.]), curve="latitude circle")
     with pytest.raises(ValueError, match="same latitude"):
         join_sections("two latitudes", north, south)
+
+def test_v03_calls_get_a_clear_message():
+    """The `topology` keyword and pre-0.4 saved sections (no `f_c`) raise and say what to do instead."""
+    import json
+    import pytest
+    from sectionate.section import grid_section
+    from sectionate.utils import load_gridded_section
+
+    with pytest.raises(ValueError, match="no longer takes `topology`"):
+        grid_section(None, [0, 1], [0, 0], topology="MOM-tripolar")
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        grid_section(None, [0, 1], [0, 0], curv="great circle")
+
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "old.json")
+        json.dump({"name": "s", "lons_c": [0., 1.], "lats_c": [0., 0.], "i_c": [0, 1], "j_c": [0, 0]},
+                  open(path, "w"))
+        with pytest.raises(ValueError, match="saved by sectionate < 0.4"):
+            load_gridded_section(path, None)
+
+
+def test_unknown_geometry_and_removed_tracer_keyword_raise():
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    from sectionate.tracers import extract_tracer
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    grid._ds["T"] = (("yh", "xh"), np.ones((ny, nx)))
+    i_c, j_c, f_c, _, _ = grid_section(grid, [10., 40.], [-10., 20.])
+    with pytest.raises(ValueError, match="geometry"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", geometry="spherial")
+    with pytest.raises(ValueError, match="no longer takes `topology`"):
+        extract_tracer("T", grid, i_c, j_c, f_c=f_c, topology="MOM-tripolar")
+
+
+def test_positive_in_is_a_bool_a_point_or_a_mask():
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    i_c, j_c, f_c, _, _ = grid_section(grid, [10., 40., 40., 10.], [-10., -10., 20., -10.])
+    as_tuple = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=(35., -5.))
+    as_list = convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in=[35., -5.])
+    np.testing.assert_array_equal(as_tuple["conv_mass_transport"], as_list["conv_mass_transport"])
+
+    # Every way of naming the same inside gives the same answer, and naming the outside
+    # negates it -- on a random field, so a sign error on any face shows. The mask is
+    # the cells whose centres (half a degree south-west of the corner they share an
+    # index with, on this 'right' grid) fall inside the traced corner path.
+    from test_mask_positive_in import point_in_polygon
+    rng = np.random.default_rng(4)
+    grid._ds["u"] = (("yh", "xq"), rng.standard_normal((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), rng.standard_normal((ny, nx)))
+    _, _, _, lons_c, lats_c = grid_section(grid, [10., 40., 40., 10.], [-10., -10., 20., -10.])
+    inside = point_in_polygon(lon - 0.5, lat - 0.5, np.asarray(lons_c), np.asarray(lats_c))
+    assert 300 < inside.sum() < 500                              # about the triangle's 450 cells
+    mask = xr.DataArray(inside, dims=("yh", "xh"))
+
+    def conv(positive_in):
+        return convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v",
+                                    positive_in=positive_in)["conv_mass_transport"].values
+
+    into = conv(True)
+    assert abs(into.sum()) > 1.
+    for same in [(35., -5.), [35., -5.], mask, mask.values]:
+        np.testing.assert_array_equal(conv(same), into)
+    for other in [False, (200., 50.), ~mask]:
+        np.testing.assert_array_equal(conv(other), -into)
+    with pytest.raises(TypeError, match="positive_in"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", positive_in="False")

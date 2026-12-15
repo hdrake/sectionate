@@ -39,12 +39,8 @@ from matplotlib.animation import FFMpegWriter
 from sectionate import grid_section
 from sectionate.gridutils import get_geo_corners
 from sectionate.topology import corner_topology
-from sectionate.walk import find_closest_corner, native_path
-from sectionate.section import (
-    WALK_DEVIATION_ATOL,
-    distance_on_unit_sphere,
-    spherical_angle,
-)
+from sectionate.walk import WALK_DEVIATION_ATOL, find_closest_corner, native_path
+from sectionate.section import distance_on_unit_sphere, spherical_angle
 
 R_EARTH = 6.371e6  # matches the default in `distance_on_unit_sphere`
 
@@ -211,7 +207,7 @@ def replay_walk(topology, lons, lats):
     circle"``). Returns ``(segments, path)`` where ``path`` is the stitched list of
     ``(j, i)`` corners, matching ``grid_section``.
     """
-    nlon, nlat, _known = topology._positions()
+    nlon, nlat = topology.node_lon, topology.node_lat
     segments, nodes_all = [], []
 
     for seg in range(len(lons) - 1):

@@ -27,6 +27,46 @@ python -m ipykernel install --user --name docs_env_sectionate --display-name "do
 jupyter-lab
 ```
 
+Upgrading from 0.3 to 0.4
+-------------------------
+
+0.4 reads the grid's topology from the `xgcm.Grid` itself, which is what lets it trace
+sections across tripolar folds and multi-tile grids. Code written for 0.3 needs these
+changes:
+
+- **No `topology` keyword.** Declare the topology on the grid instead: a zonally
+  periodic axis with `padding={"X": "periodic", ...}`, a tripolar fold with
+  `padding={"Y": {"fold": "corner"}}` (F-point pivot, as in MOM6) or `{"fold": "center"}`
+  (T-point pivot), and tiles with `face_connections`. This needs `xgcm >= 0.10.1`.
+  `grid_section(..., topology=...)` and `extract_tracer(..., topology=...)` raise a
+  `ValueError` saying so.
+- **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each
+  point's tile index (zeros on a single-tile grid). Pass it on to the transport and
+  tracer functions; it is required on a multi-tile grid.
+- **Open sections use a left-of-transect sign.** For a section that does not end on the
+  corner it started from, `positive_in=True` means positive transport to the left of the
+  direction of travel, from the first waypoint to the last, and a `UserWarning` says so.
+  Some open sections change sign relative to 0.3.
+- **Removed functions:** `create_section`, `create_section_composite`,
+  `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx` and
+  `stereographic_projection`. Use `grid_section`, and `is_section_counterclockwise` for a
+  loop's orientation. `sectionate.infer_grid_path` is no longer exported: the walk is now
+  `sectionate.walk.infer_grid_path`, which takes corner nodes and a topology. In
+  `sectionate.gridutils`, `check_symmetric` is now `check_outer` (True only for
+  `"outer"` corners; see `corner_position`).
+- **Closed sections:** inside is the side of the loop that does not contain the North
+  Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)`
+  names a point inside instead.
+- **`join_sections`** takes waypoint `Section`s only; join first, then grid the result
+  with `GriddedSection`.
+- **Tracers:** `extract_tracer` averages the cells that really are on either side of each
+  face, across periodic boundaries, folds and tile seams, and takes the one cell of a
+  face on a wall. A tracer value of exactly zero is no longer turned into NaN.
+- **Vertical axis:** `convergent_transport` no longer takes `layer` or `interface`:
+  declare the vertical axis on the grid instead.
+- **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and
+  must be traced again.
+
 Releasing
 ---------
 

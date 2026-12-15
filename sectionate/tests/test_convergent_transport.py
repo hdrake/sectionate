@@ -340,3 +340,222 @@ def test_layer_and_interface_keywords_are_gone(kwarg):
             grid, MINIMAL_LOOP_I, MINIMAL_LOOP_J, utr="u", vtr="v",
             geometry="cartesian", **{kwarg: "z_l"},
         )
+
+
+# ---------------------------------------------------------------------------
+# Random fields on a global 5-degree grid, checked face by face against answers read
+# off the section's corner coordinates alone (`faces_by_geometry`), in every corner
+# staggering.
+# ---------------------------------------------------------------------------
+
+from test_mask_positive_in import (
+    POSITIONS, latlon_grid, cell_inflow, faces_by_geometry,
+)
+
+# Closed boxes: a plain one, one across the periodic seam, and one on the south wall
+# of the domain (whose southern faces 'right' staggering does not store).
+LOOPS = {
+    "box": ([10., 50., 50., 10., 10.], [-20., -20., 30., 30., -20.]),
+    "seam box": ([340., 20., 20., 340., 340.], [-10., -10., 25., 25., -10.]),
+    "wall box": ([100., 140., 140., 100., 100.], [-75., -75., -40., -40., -75.]),
+}
+
+
+def _stored_values(faces, u, v):
+    """The stored velocity at each face; zero on a wall the staggering does not store."""
+    return np.array([
+        0. if f["stored"] is None else (u if f["var"] == "U" else v)[f["stored"]]
+        for f in faces
+    ])
+
+
+def _transport(grid, i, j, f, **kw):
+    import warnings
+    from sectionate.transports import convergent_transport
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # open-section orientation warning
+        return convergent_transport(grid, i, j, f_c=f, utr="u", vtr="v", **kw)
+
+
+def _with_land(pos, frac=0.25, seed=7):
+    """A `latlon_grid(pos)` with about `frac` of its u and v set to NaN, and the same
+    grid with zeros there instead."""
+    land, filled = latlon_grid(pos), latlon_grid(pos)
+    rng = np.random.default_rng(seed)
+    u, v = land._ds.u.values.copy(), land._ds.v.values.copy()
+    u[rng.random(u.shape) < frac] = np.nan
+    v[rng.random(v.shape) < frac] = np.nan
+    if pos == "outer":
+        u[:, -1] = u[:, 0]                       # the periodic column is one face
+    land._ds["u"], land._ds["v"] = (("yh", "xq"), u), (("yq", "xh"), v)
+    filled._ds["u"], filled._ds["v"] = (("yh", "xq"), np.nan_to_num(u)), (("yq", "xh"), np.nan_to_num(v))
+    return land, filled
+
+
+@pytest.mark.parametrize("pos", POSITIONS)
+@pytest.mark.parametrize("loop", list(LOOPS))
+def test_land_faces_carry_no_transport(pos, loop):
+    """NaN (land) velocities on the section count as zero: the transport equals that
+    through the zero-filled field face by face, and the closed-loop total is the zero-
+    filled divergence theorem's -- not NaN, and not anything else a fill could give."""
+    from sectionate.section import grid_section
+    land, filled = _with_land(pos)
+    lons, lats = LOOPS[loop]
+    i, j, f, lons_c, lats_c = grid_section(land, lons, lats)
+    faces = faces_by_geometry(land, lons_c, lats_c)
+    raw = _stored_values(faces, land._ds.u.values, land._ds.v.values)
+    assert 0.1 < np.isnan(raw).mean() < 0.4                      # land really is on the section
+
+    got = _transport(land, i, j, f)["conv_mass_transport"].values
+    want = _transport(filled, i, j, f)["conv_mass_transport"].values
+    assert not np.isnan(got).any()
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-14)
+    # ...and that face-by-face answer is the independent one: each face's stored value,
+    # zero on land, signed by whether its positive direction points into the loop
+    # (left of travel, for these counterclockwise loops).
+    left = np.array([fc["left"] for fc in faces])
+    np.testing.assert_allclose(got, left*np.nan_to_num(raw), rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("pos", POSITIONS)
+@pytest.mark.parametrize("loop", list(LOOPS))
+def test_tracer_on_faces_is_the_mean_of_the_cells_either_side(pos, loop):
+    """The tracer at each face is the mean of the two cells it separates -- found here
+    from the face's midpoint, half a cell either side -- ignoring a NaN (land) cell, and
+    the one cell there is on a wall. NaN only where both cells are."""
+    from sectionate.section import grid_section
+    from sectionate.tracers import extract_tracer
+    grid = latlon_grid(pos)
+    rng = np.random.default_rng(9)
+    T = rng.standard_normal(grid._ds.geolon.shape)
+    T[rng.random(T.shape) < 0.25] = np.nan
+    grid._ds["T"] = (("yh", "xh"), T)
+    lons, lats = LOOPS[loop]
+    i, j, f, lons_c, lats_c = grid_section(grid, lons, lats)
+    faces = faces_by_geometry(grid, lons_c, lats_c)
+    want = []
+    for fc in faces:
+        vals = np.array([T[c] for c in fc["cells"] if c is not None])
+        want.append(np.nan if np.isnan(vals).all() else np.nanmean(vals))
+    want = np.array(want)
+    # Not vacuous: some faces average two cells, some take one beside land.
+    one_side = [np.isnan([T[c] for c in fc["cells"] if c is not None]).sum() == 1 for fc in faces]
+    assert sum(one_side) >= 3
+    got = extract_tracer("T", grid, i, j, f_c=f).values
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("pos", POSITIONS)
+@pytest.mark.parametrize("reverse", [False, True], ids=["ccw", "cw"])
+def test_output_coordinates_describe_each_face(pos, reverse):
+    """Per-face output coordinates, against the face's own geometry: `lon`/`lat` its
+    midpoint, `dir` its kind, `dl` its width (random, so a U/V mix-up shows), and `sign`
+    +1 exactly where the stored velocity's positive direction points into the loop --
+    flipping with `positive_in`."""
+    from sectionate.section import grid_section
+    grid = latlon_grid(pos)
+    rng = np.random.default_rng(3)
+    ds = grid._ds
+    dyCu = rng.uniform(1e5, 2e5, (ds.yh.size, ds.xq.size))
+    dxCv = rng.uniform(3e5, 4e5, (ds.yq.size, ds.xh.size))
+    if pos == "outer":
+        dyCu[:, -1] = dyCu[:, 0]
+    grid._ds = ds.assign_coords(dyCu=(("yh", "xq"), dyCu), dxCv=(("yq", "xh"), dxCv))
+    lons, lats = LOOPS["seam box"]
+    if reverse:
+        lons, lats = lons[::-1], lats[::-1]
+    i, j, f, lons_c, lats_c = grid_section(grid, lons, lats)
+    faces = faces_by_geometry(grid, lons_c, lats_c)
+    out = _transport(grid, i, j, f)
+    neg = _transport(grid, i, j, f, positive_in=False)
+
+    assert list(out["dir"].values) == [fc["var"] for fc in faces]
+    assert {"U", "V"} == set(out["dir"].values)
+    np.testing.assert_allclose(out["lon"].values % 360., [fc["lon"] for fc in faces], atol=1e-12)
+    np.testing.assert_allclose(out["lat"].values, [fc["lat"] for fc in faces], atol=1e-12)
+    np.testing.assert_allclose(
+        out["dl"].values,
+        [(dyCu if fc["var"] == "U" else dxCv)[fc["stored"]] for fc in faces], rtol=1e-14)
+    inward = np.array([fc["left"] for fc in faces])*(-1 if reverse else 1)
+    np.testing.assert_array_equal(out["sign"].values, inward)
+    np.testing.assert_array_equal(neg["sign"].values, -inward)
+
+
+def test_velocity_point_coordinates_are_read_when_the_grid_has_them():
+    """A grid that carries geolon_u/geolat_u/geolon_v/geolat_v has `lon`/`lat` read from
+    them rather than pieced together from corner and centre coordinates. They are
+    tagged here (offset from the true midpoints by a known amount per kind) so the
+    branch that read them is visible."""
+    from sectionate.section import grid_section
+    grid = latlon_grid("outer")
+    ds = grid._ds
+    lon_u, lat_u = np.meshgrid(ds.xq.values, ds.yh.values)
+    lon_v, lat_v = np.meshgrid(ds.xh.values, ds.yq.values)
+    grid._ds = ds.assign_coords(
+        geolon_u=(("yh", "xq"), lon_u + 0.01), geolat_u=(("yh", "xq"), lat_u + 0.02),
+        geolon_v=(("yq", "xh"), lon_v + 0.03), geolat_v=(("yq", "xh"), lat_v + 0.04))
+    i, j, f, lons_c, lats_c = grid_section(grid, *LOOPS["box"])
+    faces = faces_by_geometry(grid, lons_c, lats_c)
+    out = _transport(grid, i, j, f)
+    is_u = np.array([fc["var"] == "U" for fc in faces])
+    np.testing.assert_allclose(out["lon"].values, [fc["lon"] for fc in faces]
+                               + np.where(is_u, 0.01, 0.03), atol=1e-12)
+    np.testing.assert_allclose(out["lat"].values, [fc["lat"] for fc in faces]
+                               + np.where(is_u, 0.02, 0.04), atol=1e-12)
+
+
+@pytest.mark.parametrize("pos", POSITIONS)
+@pytest.mark.parametrize("waypoints", [
+    ([20., 75.], [-30., 40.]),                   # oblique, north-eastward
+    ([330., 15., 40.], [50., -10., 20.]),        # two legs, across the periodic seam
+], ids=["oblique", "two legs across the seam"])
+def test_open_section_left_of_transect_random_field(pos, waypoints):
+    """An open, oblique section through a random field: each face carries its stored
+    velocity, signed +1 where that velocity points left of travel (read off the corner
+    coordinates), and everything flips with `positive_in=False` or with the direction
+    of travel."""
+    from sectionate.section import grid_section
+    grid = latlon_grid(pos)
+    i, j, f, lons_c, lats_c = grid_section(grid, *waypoints)
+    faces = faces_by_geometry(grid, lons_c, lats_c)
+    assert {"U", "V"} == {fc["var"] for fc in faces}
+    want = np.array([fc["left"] for fc in faces])*_stored_values(
+        faces, grid._ds.u.values, grid._ds.v.values)
+
+    got = _transport(grid, i, j, f)["conv_mass_transport"].values
+    np.testing.assert_allclose(got, want, rtol=0, atol=1e-14)
+    right = _transport(grid, i, j, f, positive_in=False)["conv_mass_transport"].values
+    np.testing.assert_allclose(right, -want, rtol=0, atol=1e-14)
+    back = _transport(grid, i[::-1], j[::-1], f[::-1])["conv_mass_transport"].values
+    np.testing.assert_allclose(back, -want[::-1], rtol=0, atol=1e-14)
+
+
+@pytest.mark.parametrize("pos", POSITIONS)
+@pytest.mark.parametrize("westward", [True, False], ids=["westward", "eastward"])
+def test_ring_round_the_globe_random_field(pos, westward):
+    """A closed zig-zag ring round the globe: its inside is the side without the North
+    Pole, whichever way it runs. The transport into it equals the summed (inflow -
+    outflow) of the cells south of the ring -- found by ray casting against the ring
+    closed through the south pole -- less what enters them through the domain's south
+    wall."""
+    from sectionate.section import grid_section
+    from test_mask_positive_in import point_in_polygon
+    grid = latlon_grid(pos)
+    lons = np.array([0., 90., 180., 270., 360.])
+    lats = np.array([0., 20., 0., -20., 0.])
+    if westward:
+        lons, lats = -lons, lats[::-1]
+    i, j, f, lons_c, lats_c = grid_section(grid, lons, lats)
+    X = np.rad2deg(np.unwrap(np.deg2rad(lons_c)))
+    assert np.isclose(abs(X[-1] - X[0]), 360.)                    # round the globe once
+    X, Y = np.r_[X, X[-1], X[0], X[0]], np.r_[lats_c, -90., -90., lats_c[0]]
+    ds = grid._ds
+    lon, lat = ds.geolon.values, ds.geolat.values
+    south = np.zeros(lon.shape, dtype=bool)
+    for shift in (-720., -360., 0., 360.):
+        south |= point_in_polygon(lon + shift, lat, X, Y)
+    assert south[0].all() and not south[-1].any()
+    wall = 0. if pos == "right" else ds.v.values[0].sum()       # 'right' stores no south wall
+    want = cell_inflow(grid)[south].sum() - wall
+    got = float(_transport(grid, i, j, f)["conv_mass_transport"].sum())
+    assert got == pytest.approx(want, abs=1e-12)
