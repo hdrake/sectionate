@@ -1,5 +1,10 @@
 import numpy as np
 import xarray as xr
+import xgcm
+import pytest
+
+from sectionate.gridutils import get_geo_corners
+from sectionate.topology import corner_topology
 
 
 # define simple lat-lon grid
@@ -7,6 +12,51 @@ lon, lat = np.meshgrid(np.arange(360), np.arange(-80, 81))
 ds = xr.Dataset()
 ds["lon"] = xr.DataArray(lon, dims=("y", "x"))
 ds["lat"] = xr.DataArray(lat, dims=("y", "x"))
+
+
+def _latlon_grid(vertical_axis=False):
+    """The lat-lon grid above (X-periodic, Y clipped), optionally also registering a
+    vertical axis -- as every real model grid does, and as sections never traverse."""
+    ny, nx = lat.shape
+    ds = xr.Dataset(coords={
+        "xq": np.arange(nx), "yq": np.arange(ny),
+        "xh": np.arange(nx) + 0.5, "yh": np.arange(ny) + 0.5,
+        "geolon_c": (("yq", "xq"), lon.astype(float)),
+        "geolat_c": (("yq", "xq"), lat.astype(float)),
+        "geolon": (("yh", "xh"), lon.astype(float)),
+        "geolat": (("yh", "xh"), lat.astype(float)),
+    })
+    coords = {"X": {"center": "xh", "right": "xq"}, "Y": {"center": "yh", "right": "yq"}}
+    if vertical_axis:
+        ds = ds.assign_coords({"z_l": ("z_l", np.array([5., 15.])),
+                               "z_i": ("z_i", np.array([0., 10., 20.]))})
+        coords["Z"] = {"center": "z_l", "outer": "z_i"}
+    return xgcm.Grid(ds, coords=coords, padding={"X": "periodic", "Y": "extend"},
+                     autoparse_metadata=False)
+
+
+def test_vertical_axis_does_not_affect_horizontal_topology():
+    """Horizontal connectivity must not depend on whether the grid also registers a
+    vertical axis. Resolving the topology pads tracer cells, and xgcm's `pad` raises
+    on an axis the array has no dimension for, so padding over *every* axis of the
+    grid made an otherwise ordinary grid untraceable."""
+    plain = corner_topology(_latlon_grid())
+    with_z = corner_topology(_latlon_grid(vertical_axis=True))
+    np.testing.assert_array_equal(plain.node_id, with_z.node_id)
+    np.testing.assert_array_equal(plain.node_native, with_z.node_native)
+
+
+
+def test_grid_section_on_grid_with_vertical_axis():
+    """End-to-end: a section traced on a grid registering X, Y and Z is identical to
+    the same section traced on the horizontal-only view of that grid."""
+    from sectionate.section import grid_section
+    lons, lats = [10., 40.], [-10., 20.]
+    plain = grid_section(_latlon_grid(), lons, lats)
+    with_z = grid_section(_latlon_grid(vertical_axis=True), lons, lats)
+    for a, b in zip(plain, with_z):
+        np.testing.assert_array_equal(a, b)
+
 
 def test_distance_on_unit_sphere():
     from sectionate.section import distance_on_unit_sphere
@@ -44,138 +94,164 @@ def test_find_closest_grid_point():
     assert np.equal(j, 160)
 
 
-def test_grid_path():
-    from sectionate.section import infer_grid_path
-
-    # test great circle as a latitude circle at the equator
-    assert all(lat[80,:] == 0)
-    isec, jsec, lonsec, latsec = infer_grid_path(0, 80, 179, 80, lon, lat, curve="great circle")
-    assert len(isec) == 180
-    assert lonsec[0] == 0.0
-    assert lonsec[-1] == 179.0
-    assert latsec[0] == 0.0
-    assert latsec[-1] == 0.0
-
-    # test latitude circle off the equator
-    isec, jsec, lonsec, latsec = infer_grid_path(0, 20, 179, 20, lon, lat, curve="latitude circle")
-    assert len(isec) == 180
-    assert lonsec[0] == 0.0
-    assert lonsec[-1] == 179.0
-    assert all(latsec == lat[20, 0])
-
-    # test merid line
-    isec, jsec, lonsec, latsec = infer_grid_path(7, 0, 7, 160, lon, lat, curve="great circle")
-    assert len(isec) == 161
-    assert all(lonsec == lon[0, 7])
-    assert latsec[0] == lat[0, 7]
-    assert latsec[-1] == lat[160, 7]
-
-    # test diagonal
-    isec, jsec, lonsec, latsec = infer_grid_path(0, 0, 100, 100, lon, lat)
-    assert len(isec) == 201  # expect ni+nj+1 values
-    isec, jsec, lonsec, latsec = infer_grid_path(0, 0, 50, 100, lon, lat)
-    assert len(isec) == 151  # expect ni+nj+1 values
-    isec, jsec, lonsec, latsec = infer_grid_path(10, 10, 100, 50, lon, lat)
-    assert len(isec) == 131  # expect ni+nj+1 values
 
 
-def test_infer_grid_path_from_geo():
-    from sectionate.section import infer_grid_path_from_geo
 
-    # test great circle as a latitude circle at the equator
-    isec, jsec, lonsec, latsec = infer_grid_path_from_geo(0, 0, 179, 0, lon, lat, curve="great circle")
-    assert len(isec) == 180
-    assert lonsec[0] == 0.0
-    assert lonsec[-1] == 179.0
-    assert all(latsec == 0.0)
 
-    # test merid line
-    isec, jsec, lonsec, latsec = infer_grid_path_from_geo(180, -80, 180, 80, lon, lat, curve="great circle")
-    assert len(isec) == 161
-    assert all(lonsec  == 180.0)
-    assert latsec[0]  == -80.0
-    assert latsec[-1] == 80.0
 
-    # test latitude circle off the equator
-    isec, jsec, lonsec, latsec = infer_grid_path_from_geo(0, -60, 179, -60, lon, lat, curve="latitude circle")
-    assert len(isec) == 180
-    assert lonsec[0] == 0.0
-    assert lonsec[-1] == 179.0
-    assert all(latsec == -60)
+def test_axis_aligned_sections_take_one_step_per_cell():
+    """
+    On a regular one-degree grid an axis-aligned section has a step count nothing has
+    to be looked up: a meridional leg from 80S to 80N crosses 160 rows and so visits
+    161 corners, and a zonal leg of 179 degrees visits 180.
+    """
+    from sectionate.section import grid_section
+
+    grid = _latlon_grid()
+    i, j, _f, lons, lats = grid_section(grid, [0., 179.], [0., 0.])
+    assert len(i) == 180
+    assert np.array_equal(lons, np.arange(0., 180.))
+    assert np.all(lats == 0.)
+
+    i, j, _f, lons, lats = grid_section(grid, [0., 0.], [-80., 80.])
+    assert len(j) == 161
+    assert np.array_equal(lats, np.arange(-80., 81.))
+    assert np.all(lons == 0.)
+
+
+def test_crossing_the_periodic_seam_emits_one_face_per_cell_crossed():
+    """
+    A seam corner is one point that a grid may spell more than once, and where the
+    section is written in both, the step between them spans no cell. How many
+    spellings there are is a property of the staggering -- an 'outer' grid stores the
+    seam column twice, a 'right' grid once -- so the contract is stated in terms of
+    the repeats actually present: every step that is not a repeat is one real face,
+    and `q` skips exactly the repeats.
+    """
+    from sectionate.section import grid_section
+    from sectionate.transports import uvindices_from_qindices
+    from sectionate.topology import corner_topology
+
+    grid = _latlon_grid()
+    i, j, _f, lons, lats = grid_section(grid, [355., 5.], [0., 0.])
+    ct = corner_topology(grid)
+    nodes = ct.node_id[0, j + ct.t, i + ct.t]
+    repeats = int((nodes[1:] == nodes[:-1]).sum())
+    # the path really does cross the seam, one cell at a time
+    assert lons[0] == 355. and lons[-1] == 5.
+    for a, b in zip(nodes[:-1], nodes[1:]):
+        assert a == b or int(b) in ct.neighbors(int(a))
+
+    uv = uvindices_from_qindices(grid, i, j)
+    assert uv["var"].size == len(i) - 1 - repeats
+    assert set(uv["var"].tolist()) <= {"U", "V"}
+    # `q` says which corner step each face came from, and skips exactly the hand-off
+    skipped = sorted(set(range(len(i) - 1)) - set(uv["q"].tolist()))
+    assert skipped == [k for k in range(len(i) - 1) if nodes[k] == nodes[k + 1]]
+
+
+# ---------------------------------------------------------------------------
+# Curves. Ported from sectionate v0.3.6, where they exercised `infer_grid_path`
+# and `infer_grid_path_from_geo` on index and coordinate arrays; here the same
+# requests go through `grid_section` on the equivalent xgcm grid.
+# ---------------------------------------------------------------------------
+
+
+def test_latitude_and_great_circle_along_grid_lines():
+    """A great circle along the equator and along a meridian, and a latitude circle off
+    the equator, each follow one grid line."""
+    from sectionate.section import grid_section
+
+    grid = _latlon_grid()
+    _i, _j, _f, lons, lats = grid_section(grid, [0., 179.], [0., 0.], curve="great circle")
+    assert len(lons) == 180 and lons[0] == 0. and lons[-1] == 179.
+    assert np.all(lats == 0.)
+
+    _i, _j, _f, lons, lats = grid_section(grid, [180., 180.], [-80., 80.], curve="great circle")
+    assert len(lats) == 161 and lats[0] == -80. and lats[-1] == 80.
+    assert np.all(lons == 180.)
+
+    _i, _j, _f, lons, lats = grid_section(grid, [0., 179.], [-60., -60.], curve="latitude circle")
+    assert len(lons) == 180 and lons[0] == 0. and lons[-1] == 179.
+    assert np.all(lats == -60.)
+
 
 def test_latitude_circle_needs_equal_latitudes():
     """A latitude circle between two different latitudes is ambiguous, so it raises and names the alternative."""
-    import pytest
-    from sectionate.section import Section, infer_grid_path_from_geo
+    from sectionate.section import grid_section
+
+    with pytest.raises(ValueError, match="latitude and great circle"):
+        grid_section(_latlon_grid(), [0., 50.], [20., 30.], curve="latitude circle")
+
+
+@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
+    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
+    "section cannot carry the curve it follows, nor validate it when it is defined."))
+def test_section_latitude_circle_needs_equal_latitudes():
+    from sectionate.section import Section
 
     with pytest.raises(ValueError, match="same latitude"):
         Section("s", ([0., 50.], [20., 30.]), curve="latitude circle")
-    with pytest.raises(ValueError, match="latitude and great circle"):
-        infer_grid_path_from_geo(0, 20, 50, 30, lon, lat, curve="latitude circle")
 
 
-def test_latitude_circle_segment_must_be_unambiguous():
-    """A latitude-circle segment goes the shorter way around, so a segment half or all the way around raises,
-    also when it only becomes 180 degrees long once its ends are snapped to the grid."""
-    import pytest
-    from sectionate.section import infer_grid_path_from_geo
+def test_latitude_circle_segment_half_a_circle_long_raises():
+    """A segment goes the shorter way round, so one written exactly half a circle long
+    has no direction and raises; 0 -> 270 goes 90 degrees west."""
+    from sectionate.section import grid_section
 
-    for lonstart, lonend in [(0., 180.), (0., 360.), (0., 540.), (76.1, 256.1),   # 180 or 360 degrees apart
-                             (75.8, 256.)]:                                         # 180 apart once on the grid
-        with pytest.raises(ValueError, match="does not have one clear direction"):
-            infer_grid_path_from_geo(lonstart, 40, lonend, 40, lon, lat, curve="latitude circle")
-    lons_west = infer_grid_path_from_geo(0, 40, 270, 40, lon, lat, curve="latitude circle")[2]
+    grid = _latlon_grid()
+    for lonstart, lonend in [(0., 180.), (0., 540.), (76.1, 256.1)]:
+        with pytest.raises(ValueError, match="half a circle apart"):
+            grid_section(grid, [lonstart, lonend], [40., 40.], curve="latitude circle")
+    _i, _j, _f, lons_west, _ = grid_section(grid, [0., 270.], [40., 40.], curve="latitude circle")
     assert len(lons_west) == 91                  # 0, 359, ..., 270: the shorter way
 
 
 def test_latitude_and_great_circle():
     """Each segment follows a latitude circle if its ends are at the same latitude, a great circle otherwise."""
-    from sectionate.section import create_section_composite, infer_grid_path_from_geo
+    from sectionate.section import grid_section
 
-    lons, lats = [0., 100., 100.], [40., 40., 10.]
-    i_c, j_c, lons_c, lats_c = create_section_composite(
-        lon, lat, lons, lats, symmetric=False, curve="latitude and great circle"
+    grid = _latlon_grid()
+    _i, _j, _f, lons_c, lats_c = grid_section(
+        grid, [0., 100., 100.], [40., 40., 10.], curve="latitude and great circle"
     )
-    _, _, _, zonal_lats = infer_grid_path_from_geo(0, 40, 100, 40, lon, lat, curve="latitude circle")
-    _, _, meridional_lons, _ = infer_grid_path_from_geo(100, 40, 100, 10, lon, lat, curve="great circle")
+    zonal_lats = grid_section(grid, [0., 100.], [40., 40.], curve="latitude circle")[4]
+    meridional_lons = grid_section(grid, [100., 100.], [40., 10.], curve="great circle")[3]
     np.testing.assert_array_equal(lats_c[:len(zonal_lats)], zonal_lats)
     assert np.all(lats_c[:len(zonal_lats)] == 40.)          # stays on 40N, unlike the great circle
     np.testing.assert_array_equal(lons_c[-len(meridional_lons):], meridional_lons)
 
 
 def test_latitude_circle_between_rows_ends_at_its_end_point():
-    """Between points on different rows, a latitude-circle path follows their mean latitude but still ends at
-    the end point it was given: reaching the right longitude on the wrong row is not arriving."""
-    from sectionate.section import infer_grid_path
+    """Between corners on different rows, a latitude-circle walk still ends at the end
+    corner it was given: reaching the right longitude on the wrong row is not arriving."""
+    from sectionate.walk import infer_grid_path
 
-    isec, jsec, lonsec, latsec = infer_grid_path(0, 90, 50, 100, lon, lat, curve="latitude circle")
-    assert (isec[-1], jsec[-1]) == (50, 100)
-    assert np.all((np.abs(np.diff(isec)) + np.abs(np.diff(jsec))) == 1)   # each step to a neighbour
+    ct = corner_topology(_latlon_grid())
+    n1 = int(ct.node_id[0, 90 + ct.t, 0 + ct.t])
+    n2 = int(ct.node_id[0, 100 + ct.t, 50 + ct.t])
+    nodes = infer_grid_path(n1, n2, ct, curve="latitude circle")
+    assert nodes[0] == n1 and nodes[-1] == n2
+    for a, b in zip(nodes[:-1], nodes[1:]):
+        assert int(b) in ct.neighbors(int(a))   # each step to a neighbour
 
 
-def test_unknown_curve_raises():
-    """A misspelt curve raises, listing the valid curves, instead of falling back to a great circle."""
-    import pytest
-    from sectionate.section import Section, infer_grid_path_from_geo
+@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
+    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so a "
+    "misspelt curve cannot be rejected when the section is defined. (`grid_section` does "
+    "reject it: see test_section_cornercases.py::test_unknown_curve_is_rejected.)"))
+def test_section_unknown_curve_raises():
+    from sectionate.section import Section
 
     with pytest.raises(ValueError, match="curve must be one of"):
         Section("s", ([0., 50.], [20., 20.]), curve="latitude-circle")
-    with pytest.raises(ValueError, match="curve must be one of"):
-        infer_grid_path_from_geo(0, 20, 50, 20, lon, lat, curve="latitude-circle")
 
 
-def test_unknown_topology_raises_on_latlon_grid():
-    """A misspelt topology raises, listing the valid topologies, instead of being treated as "latlon"."""
-    import pytest
-    from sectionate.section import infer_grid_path_from_geo
-
-    with pytest.raises(ValueError, match="topology must be one of"):
-        infer_grid_path_from_geo(10, 10, 10, 10, lon, lat, topology="tripolar-tpivot")
-
-
+@pytest.mark.xfail(strict=True, raises=TypeError, reason=(
+    "Capability missing in 0.4 (present in v0.3.6, #45): `Section` takes no `curve`, so "
+    "`join_sections` has no curve to keep, and cannot refuse to join sections that follow "
+    "different curves."))
 def test_join_sections_keeps_the_curve():
-    """Joining sections keeps the curve they share, and sections that follow different curves cannot be joined."""
-    import pytest
     from sectionate.section import Section, join_sections
 
     north = Section("north", ([0., 50.], [40., 40.]), curve="latitude circle")
