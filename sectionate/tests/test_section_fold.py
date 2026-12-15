@@ -265,6 +265,10 @@ def test_transport_along_the_fold_seam_is_exact():
         assert got == pytest.approx(want, abs=1.0e-12), f"columns {i0}..{i1}"
 
 
+@pytest.mark.skipif(
+    not os.path.exists(_mom6_example_path()),
+    reason="MOM6 example dataset not present (download via examples/load_example_model_grid.py)",
+)
 def test_fold_crossing_transport_is_exact_on_real_tripolar_grid():
     """The real-grid counterpart: traced sections that cross the tripolar seam --
     a closed Arctic latitude circle and an open path over the pole -- transport
