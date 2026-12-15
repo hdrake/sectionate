@@ -343,7 +343,11 @@ def convergent_transport(
         Name of the dimension describing along-section data in the output. Default: "sect".
     geometry : str
         Geometry to use to check orientation of the section. Supported geometries are ["cartesian", "spherical"].
-        Default: "spherical".
+        Default: "spherical". With "cartesian" the loop's orientation, and the side a
+        `positive_in` point is on, are decided in the plane of the grid's X/Y coordinates.
+        The grid's corner coordinates are still read as longitude/latitude in degrees to
+        measure each tile's handedness, so a plane grid with coordinates in metres is not
+        yet supported (it raises when the topology is built).
     positive_in : bool, (lon, lat) tuple, or xr.DataArray of type bool
         Which way is positive for a *closed* section. A closed loop on the sphere splits it into
         two sides, and by default **inside is the side of the loop that does not contain the
@@ -354,7 +358,7 @@ def convergent_transport(
         If a (lon, lat) point, inside is instead the side containing that point, e.g.
         `positive_in=(0, 90)` to count transport into the Arctic as positive.
         If a boolean xr.DataArray cell mask, inside is where the mask is True.
-        For *open* sections (whose first and last waypoints are far apart) there is no enclosing
+        For *open* sections (that do not end on the corner they started from) there is no enclosing
         polygon, so "inwards"/"outwards" is undefined. In that case the sign instead follows the
         left-of-transect convention: `positive_in=True` makes positive transport point to the LEFT
         of the section as it is traversed from the first to the last waypoint, and `positive_in=False`
@@ -408,6 +412,8 @@ def convergent_transport(
     # whose two corners happen to coincide still gets a definite answer.
     sect["Lsign"] = xr.DataArray(uvindices["Lsign"], dims=sect_coord)
 
+    if geometry not in ("spherical", "cartesian"):
+        raise ValueError('`geometry` must be "spherical" or "cartesian".')
     mask_types = (np.ndarray, dask.array.Array, xr.DataArray)
     inside_point = None
     if isinstance(positive_in, tuple):
@@ -433,7 +439,7 @@ def convergent_transport(
         if section_is_open and inside_point is not None:
             raise ValueError(
                 "`positive_in` was given as a point inside the region, but this section is open "
-                "(its first and last waypoints are far apart), so it has no inside. Pass "
+                "(it does not end on the corner it started from), so it has no inside. Pass "
                 "`positive_in=True` or `False` to choose the left- or right-of-transect sign."
             )
         if section_is_open:
@@ -443,7 +449,7 @@ def convergent_transport(
             # of travel, from the first waypoint to the last) and `positive_in=False` flips
             # it to the right. No polygon-orientation correction is applied.
             warnings.warn(
-                "This section is open (its first and last waypoints are far apart), so it does "
+                "This section is open (it does not end on the corner it started from), so it does "
                 "not enclose a polygon and the inward/outward sense of `positive_in` is undefined. "
                 "Sectionate applies the left-of-transect convention instead: with `positive_in=True` "
                 "positive transport points to the LEFT of the section as it is traversed from the "
@@ -455,7 +461,10 @@ def convergent_transport(
             if inside_point is not None:
                 # Inside is the side holding the given point: it is on the left of travel
                 # exactly when the point is.
-                counterclockwise = _left_side_contains(lons_q, lats_q, *inside_point)
+                if geometry == "cartesian":
+                    counterclockwise = _planar_left_side_contains(lons_q, lats_q, *inside_point)
+                else:
+                    counterclockwise = _left_side_contains(lons_q, lats_q, *inside_point)
             else:
                 # Inside is the side of the loop without the North Pole.
                 counterclockwise = is_section_counterclockwise(
@@ -537,7 +546,7 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     counterclockwise around its inside, i.e. with its inside on the left of travel. This is
     only meaningful if the section is closed, (lons_c[-1], lats_c[-1]) == (lons_c[0], lats_c[0]).
 
-    If the section is *open* (its first and last waypoints are far apart), it is closed here with a
+    If the section is *open* (its first and last points are more than 10 m apart), it is closed here with a
     great-circle segment from the last waypoint back to the first so that an orientation can still be
     computed, and a UserWarning is raised. Because that closure is arbitrary, the inward/outward sense is
     undefined for open sections; callers should instead rely on the left-of-transect convention (positive
@@ -546,7 +555,7 @@ def is_section_counterclockwise(lons_c, lats_c, geometry="spherical"):
     For `geometry="spherical"`, the loop is a chain of great-circle arcs, and it bounds two regions,
     so "inside" needs a choice. Here inside is the side of the loop that does *not* contain the
     North Pole (a local box's interior, or everything south of a ring that encircles the globe).
-    That is decided exactly, at any size and at any latitude, by `_left_side_contains`. A loop that
+    That is decided robustly, at any size and at any latitude, by `_left_side_contains`. A loop that
     passes through the North Pole has no such side; its inside is then the smaller of its two sides.
 
     For `geometry="cartesian"`, (lons_c, lats_c) are plane coordinates and the sign of the
@@ -607,6 +616,18 @@ def _closed_loop(lons, lats):
     return p if np.allclose(p[0], p[-1], rtol=0., atol=1.e-15) else np.vstack([p, p[:1]])
 
 
+def _planar_left_side_contains(X, Y, x, y):
+    """Whether the point (x, y) is on the left of the closed polygon (X, Y) in the plane: its
+    winding number around the point is +1 (counterclockwise round it) or, if the point is
+    outside, the polygon runs clockwise, so its left is the unbounded side."""
+    X, Y = np.asarray(X, dtype=float) - x, np.asarray(Y, dtype=float) - y
+    angles = np.arctan2(Y, X)
+    winding = int(np.round(np.sum(np.angle(np.exp(1j * np.diff(angles)))) / (2 * np.pi)))
+    if winding == 0:
+        return _planar_signed_area(X, Y) > 0.
+    return winding > 0
+
+
 def _unit_vectors(lons, lats):
     lon, lat = np.deg2rad(np.asarray(lons, dtype=float)), np.deg2rad(np.asarray(lats, dtype=float))
     return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], axis=-1)
@@ -618,18 +639,32 @@ def _fan_area(apex, p):
     loop p (unit vectors, first point repeated at the end, see `_closed_loop`), each triangle positive when the
     loop runs counterclockwise around it (Van Oosterom & Strackee, 1983).
 
-    Why this decides sides exactly: the triangles' edges along the spokes from the apex
-    cancel in pairs, so together they form a surface whose boundary is the loop. Of all
-    surfaces with that boundary, the region L on the loop's left is one, and any other
-    differs from it by a whole number of spheres. So the sum is ``area(L) + 4*pi*m`` for
-    some integer m. No triangle reaches the antipode of the apex (each is smaller than a
-    hemisphere around it), so the surface covers that antipode zero times, which fixes
-    ``m = -1`` if the antipode is in L and ``m = 0`` if it is not. As 0 < area(L) < 4*pi:
+    Why this tells which side of the loop the apex's antipode is on. Picture standing at
+    the apex and adding up the signed area swept out by the arc from the apex (a "spoke")
+    to a point going once round the loop. If the far point (the apex's antipode) is outside
+    the loop, the sweeps add up to the area on the loop's left: a positive number. If the
+    far point is inside, the spokes also sweep once round it, which takes away one whole
+    sphere, so the total is that area minus 4*pi: a negative number.
+
+    The same argument, more formally. Adjacent triangles share a spoke, traversed in
+    opposite directions, so the spokes cancel and the triangles together make a surface
+    whose boundary is the loop. The region L on the loop's left is another such surface,
+    and two surfaces with the same boundary cover every point of the sphere the same
+    number of times, up to a whole number m of spheres: sum = area(L) + 4*pi*m. Check at
+    the antipode of the apex: no triangle reaches it (each lies within a hemisphere
+    around the apex), so the fan covers it 0 times, while L covers it once if it is in L
+    and 0 times if not. Hence m = -1 or m = 0, and as 0 < area(L) < 4*pi:
 
         sum > 0  exactly when the antipode of the apex is NOT on the loop's left.
 
-    This holds for any simple loop of great-circle arcs, at any size and at the poles;
-    it needs only that no arc passes through the antipode of the apex.
+    Example: a 1 degree box at the equator, fanned from the North Pole, sums to about
+    +3e-4 (its area in steradians), so the South Pole is not on its left.
+
+    In floating point the two cases are separated by min(area(L), 4*pi - area(L)), the
+    smaller of the loop's two sides, not by a small difference of large numbers, so the
+    answer is robust for any loop that encloses more than rounding error. The argument
+    needs the loop to be simple (not crossing itself; a self-crossing loop has no single
+    inside) and no arc to pass through the antipode of the apex.
     """
     b, c = p[:-1], p[1:]
     return _triangle_areas(apex, b, c).sum()
@@ -667,7 +702,7 @@ def _distance_to_loop(lons, lats, lon, lat):
 def _left_side_contains(lons, lats, ref_lon, ref_lat):
     """
     Whether the point (ref_lon, ref_lat) is on the left of the closed loop (lons, lats), as
-    the loop is travelled along great-circle arcs. Exact: see `_fan_area`, fanned from the
+    the loop is travelled along great-circle arcs. See `_fan_area`, fanned from the
     point's antipode. Raises if the point lies on the loop, where it is on neither side.
     """
     if _distance_to_loop(lons, lats, ref_lon, ref_lat) < _ON_LOOP_TOLERANCE:
@@ -683,7 +718,7 @@ def _left_side_contains(lons, lats, ref_lon, ref_lat):
     # `_fan_area` loses precision there. For those arcs use the identity
     #     E(-x, b, c) = E(x, b, c) - 2 * (angle at x from b to c),
     # since the two triangles together make the lune between the great circles x-b and x-c.
-    # Each form is used only where it is well conditioned; they agree exactly elsewhere.
+    # Each form is used only where it is well conditioned; in exact arithmetic they are equal.
     near = (b @ x + c @ x) > 0.
     far_part = _triangle_areas(-x, b[~near], c[~near]).sum()
     tb = b[near] - (b[near] @ x)[:, None] * x
@@ -701,7 +736,8 @@ def _area_on_left(lons, lats):
     """
     p = _closed_loop(lons, lats)
     anti_lon, anti_lat = np.asarray(lons[0], dtype=float) + 180., -np.asarray(lats[0], dtype=float)
-    if _distance_to_loop(lons, lats, anti_lon, anti_lat) < _ON_LOOP_TOLERANCE:
+    # The fan loses precision for arcs within a few cm of the apex's antipode; 1 m is ample.
+    if _distance_to_loop(lons, lats, anti_lon, anti_lat) < 1. / 6.371e6:
         raise ValueError(
             "The closed section passes through two antipodal points, so which of its sides is "
             "smaller cannot be decided this way. Pass `positive_in` as a cell mask."

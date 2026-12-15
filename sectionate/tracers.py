@@ -11,7 +11,8 @@ def extract_tracer(
     i_c,
     j_c,
     f_c=None,
-    sect_coord="sect"
+    sect_coord="sect",
+    **removed
     ):
     """
     Extract tracer data along the section through the corners (i_c, j_c[, f_c]), at
@@ -44,6 +45,14 @@ def extract_tracer(
     xarray.DataArray with the tracer at the velocity faces along the section.
     """
     from .topology import corner_topology
+
+    if "topology" in removed:
+        raise ValueError(
+            "extract_tracer no longer takes `topology`: since sectionate 0.4 it is read from "
+            "the xgcm.Grid itself (see `grid_section`)."
+        )
+    if removed:
+        raise TypeError(f"extract_tracer got unexpected keyword arguments {sorted(removed)}.")
 
     da = grid._ds[name]
     coords = coord_dict(grid)

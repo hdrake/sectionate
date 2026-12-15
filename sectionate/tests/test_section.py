@@ -333,3 +333,19 @@ def test_v03_calls_get_a_clear_message():
                   open(path, "w"))
         with pytest.raises(ValueError, match="saved by sectionate < 0.4"):
             load_gridded_section(path, None)
+
+
+def test_unknown_geometry_and_removed_tracer_keyword_raise():
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    from sectionate.tracers import extract_tracer
+    grid = _latlon_grid()
+    ny, nx = lat.shape
+    grid._ds["u"] = (("yh", "xq"), np.ones((ny, nx)))
+    grid._ds["v"] = (("yq", "xh"), np.ones((ny, nx)))
+    grid._ds["T"] = (("yh", "xh"), np.ones((ny, nx)))
+    i_c, j_c, f_c, _, _ = grid_section(grid, [10., 40.], [-10., 20.])
+    with pytest.raises(ValueError, match="geometry"):
+        convergent_transport(grid, i_c, j_c, f_c=f_c, utr="u", vtr="v", geometry="spherial")
+    with pytest.raises(ValueError, match="no longer takes `topology`"):
+        extract_tracer("T", grid, i_c, j_c, f_c=f_c, topology="MOM-tripolar")

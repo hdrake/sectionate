@@ -38,7 +38,8 @@ changes:
   periodic axis with `padding={"X": "periodic", ...}`, a tripolar fold with
   `padding={"Y": {"fold": "corner"}}` (F-point pivot, as in MOM6) or `{"fold": "center"}`
   (T-point pivot), and tiles with `face_connections`. This needs `xgcm >= 0.10.1`.
-  `grid_section(..., topology=...)` raises a `ValueError` saying so.
+  `grid_section(..., topology=...)` and `extract_tracer(..., topology=...)` raise a
+  `ValueError` saying so.
 - **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each
   point's tile index (zeros on a single-tile grid). Pass it on to the transport and
   tracer functions; it is required on a multi-tile grid.
@@ -59,8 +60,8 @@ changes:
 - **Tracers:** `extract_tracer` averages the cells that really are on either side of each
   face, across periodic boundaries, folds and tile seams, and takes the one cell of a
   face on a wall. A tracer value of exactly zero is no longer turned into NaN.
-  `convergent_transport` no longer takes `layer` or `interface`: declare the vertical
-  axis on the grid instead.
+- **Vertical axis:** `convergent_transport` no longer takes `layer` or `interface`:
+  declare the vertical axis on the grid instead.
 - **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and
   must be traced again.
 
