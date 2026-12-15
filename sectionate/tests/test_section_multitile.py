@@ -9,7 +9,7 @@ import pytest
 from sectionate.gridutils import get_geo_corners
 from sectionate.topology import corner_topology
 from sectionate.section import grid_section
-from sectionate.transports import convergent_transport
+from sectionate.transports import convergent_transport, uvindices_from_qindices
 
 
 def _make_grid(lon, lat, face_connections):
@@ -328,7 +328,48 @@ def test_within_face_tracer_matches_single_tile():
     i0, j0, _f, lons0, lats0 = grid_section(slab, lonseg, latseg)
     tr_st = extract_tracer("theta", slab, i0, j0).values
 
-    assert np.allclose(tr_mt, tr_st, equal_nan=True)
+    # The box snaps out to face 0's edges. On its east edge (lon 90) face 0 is glued to
+    # face 1, so there the tracer is the mean of the cells on both tiles; on the
+    # standalone slab that edge is a wall with one cell. Everywhere else they agree.
+    uv = uvindices_from_qindices(grid, i, j, f)
+    on_seam = (uv["var"] == "U") & (uv["i"] == grid._ds.sizes["xh"])
+    assert on_seam.any()
+    np.testing.assert_array_equal(tr_mt[~on_seam], tr_st[~on_seam])
+    theta = grid._ds["theta"].values
+    np.testing.assert_array_equal(
+        tr_mt[on_seam], 0.5 * (theta[0, uv["j"][on_seam], -1] + theta[1, uv["j"][on_seam], 0])
+    )
+
+
+def test_tracer_across_a_seam_matches_uncut_grid():
+    """Found in review: the cells beside a seam face used to be found by wrapping the index
+    within the face, which averaged in the far edge of the same tile."""
+    from sectionate.tracers import extract_tracer
+    single, split = _matched_single_and_split()
+    rng = np.random.default_rng(1)
+    theta = rng.standard_normal((single._ds.sizes["yh"], single._ds.sizes["xh"]))
+    Nh = split._ds.sizes["xh"]
+    single._ds["theta"] = (("yh", "xh"), theta)
+    split._ds["theta"] = (("face", "yh", "xh"), np.stack([theta[:, :Nh], theta[:, Nh:]]))
+    # Along the seam (lon 40), then across it, then back.
+    lons, lats = np.array([40., 40., 60., 20.]), np.array([-30., 30., 0., 0.])
+    i_s, j_s, _, _, _ = grid_section(single, lons, lats)
+    i_f, j_f, f_f, _, _ = grid_section(split, lons, lats)
+    np.testing.assert_allclose(
+        extract_tracer("theta", split, i_f, j_f, f_c=f_f).values,
+        extract_tracer("theta", single, i_s, j_s).values,
+    )
+
+
+def test_tracer_on_a_wall_takes_its_one_cell():
+    """Found in review: a face on a non-periodic wall used to average in the cell on the
+    opposite side of the domain."""
+    from sectionate.tracers import extract_tracer
+    single, _ = _matched_single_and_split()
+    ny, nx = single._ds.sizes["yh"], single._ds.sizes["xh"]
+    single._ds["theta"] = (("yh", "xh"), np.broadcast_to(np.arange(nx, dtype=float), (ny, nx)))
+    i_c, j_c, _, _, _ = grid_section(single, np.array([0., 0.]), np.array([-30., 30.]))
+    np.testing.assert_array_equal(extract_tracer("theta", single, i_c, j_c).values, 0.)
 
 
 def _matched_single_and_split(Nh=4, Ny=4, seed=0):
