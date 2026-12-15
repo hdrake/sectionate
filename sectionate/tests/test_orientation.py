@@ -119,3 +119,12 @@ def test_loops_through_the_north_pole_take_their_smaller_side():
     # From the pole down 90E, west along 80N, back up 0E: the small cap sector is on the right.
     assert not is_section_counterclockwise(*ccw)
     assert is_section_counterclockwise(ccw[0][::-1], ccw[1][::-1])
+
+
+def test_a_point_inside_a_cartesian_loop():
+    from sectionate.transports import _planar_left_side_contains
+    X, Y = [0., 100., 100., 0., 0.], [0., 0., 100., 100., 0.]   # counterclockwise
+    assert _planar_left_side_contains(X, Y, 50., 50.)
+    assert not _planar_left_side_contains(X, Y, 150., 50.)
+    assert not _planar_left_side_contains(X[::-1], Y[::-1], 50., 50.)
+    assert _planar_left_side_contains(X[::-1], Y[::-1], 150., 50.)

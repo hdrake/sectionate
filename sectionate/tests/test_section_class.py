@@ -109,3 +109,21 @@ def test_node_ids_are_derived_and_survive_a_save_roundtrip(tmp_path):
     hand = GriddedSection(Section("hand", (sec.lons_c, sec.lats_c)), grid,
                           i_c=sec.i_c, j_c=sec.j_c, f_c=sec.f_c)
     np.testing.assert_array_equal(hand.n_c, sec.n_c)
+
+
+def test_given_indices_are_used_whatever_their_container():
+    """Found in review: indices given as a tuple or DataArray, or i_c without j_c, were
+    silently dropped and the section re-traced from its waypoints."""
+    import pytest
+    from sectionate.section import Section, GriddedSection
+
+    sec = Section("short", ([0., 120.], [-80., -80.]))
+    i_c, j_c = (0, 1, 2), (0, 0, 0)
+    for wrap in (tuple, list, np.asarray, lambda x: xr.DataArray(list(x), dims="pt")):
+        g = GriddedSection(sec, grid, i_c=wrap(i_c), j_c=wrap(j_c))
+        np.testing.assert_array_equal(g.i_c, i_c)
+        np.testing.assert_array_equal(g.j_c, j_c)
+    with pytest.raises(ValueError, match="both"):
+        GriddedSection(sec, grid, i_c=i_c)
+    with pytest.raises(ValueError, match="same length"):
+        GriddedSection(sec, grid, i_c=i_c, j_c=j_c[:2])

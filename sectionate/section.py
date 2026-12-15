@@ -145,10 +145,16 @@ class GriddedSection(Section):
             parent = section.parent
         )
         self.grid = grid
-        if isinstance(i_c, (list, np.ndarray)) & isinstance(j_c, (list, np.ndarray)):
-            self.i_c = np.asarray(i_c, dtype=np.int64)
-            self.j_c = np.asarray(j_c, dtype=np.int64)
-            self.f_c = None if f_c is None else np.asarray(f_c, dtype=np.int64)
+        given = [x is not None for x in (i_c, j_c, f_c)]
+        if any(given):
+            if i_c is None or j_c is None:
+                raise ValueError("Give both `i_c` and `j_c` (and `f_c` on a multi-tile grid), or none of them to trace the section from its waypoints.")
+            self.i_c = np.asarray(i_c, dtype=np.int64).ravel()
+            self.j_c = np.asarray(j_c, dtype=np.int64).ravel()
+            self.f_c = None if f_c is None else np.asarray(f_c, dtype=np.int64).ravel()
+            sizes = {self.i_c.size, self.j_c.size} | ({self.f_c.size} if self.f_c is not None else set())
+            if len(sizes) != 1:
+                raise ValueError("`i_c`, `j_c` and `f_c` must have the same length.")
             self._resolve_nodes()
         else:
             self.grid_section()

@@ -772,12 +772,18 @@ class CornerTopology:
         runs along a periodic boundary, a fold or a tile seam, and one for an edge
         on a wall.
         """
-        return sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+        cells = sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+        if not 1 <= len(cells) <= 2:
+            raise ValueError(
+                f"The edge between corners {node_a} and {node_b} borders {len(cells)} cells, "
+                "not one or two; the grid is too small along a periodic axis, or the two "
+                "corners are not neighbours."
+            )
+        return cells
 
     def _cells_of_edge(self, node_a, node_b):
-        """The (up to two) tracer cells an edge separates, as global ids."""
-        shared = set(self._cells_around(node_a)) & set(self._cells_around(node_b))
-        return {(f * self.Nyc + j) * self.Nxc + i for f, j, i in shared}
+        """The (one or two) tracer cells an edge separates, as global ids."""
+        return {(f * self.Nyc + j) * self.Nxc + i for f, j, i in self.edge_cells(node_a, node_b)}
 
     def padded_transports(self, u, v):
         """
