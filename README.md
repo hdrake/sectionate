@@ -37,7 +37,11 @@ changes:
 - **No `topology` keyword.** Declare the topology on the grid instead: a zonally
   periodic axis with `padding={"X": "periodic", ...}`, a tripolar fold with
   `padding={"Y": {"fold": "corner"}}` (F-point pivot, as in MOM6) or `{"fold": "center"}`
-  (T-point pivot), and tiles with `face_connections`. This needs `xgcm >= 0.10.1`.
+  (T-point pivot, as in NEMO's ORCA2/ORCA025), and tiles with `face_connections`. This
+  needs `xgcm >= 0.10.1`. Where a model puts the pole somewhere other than xgcm's default
+  column (Oceananigans' T pivot, or a rolled grid), declare it with the fold's `"pole"`
+  key, e.g. `{"fold": "T", "pole": {"X": -0.5}}`, which needs an xgcm release that
+  includes the pole option.
   `grid_section(..., topology=...)` and `extract_tracer(..., topology=...)` raise a
   `ValueError` saying so.
 - **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each

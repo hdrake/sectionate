@@ -247,8 +247,10 @@ class CornerTopology:
         pole on a corner row (an F- or V-point pivot) it is glued to itself: corner
         ``K`` along it is the same point as its mirror about the pole,
         ``fold_mirror(K)``. With the pole on a row of cell centres (a T- or U-point
-        pivot, as in NEMO's ORCA grids) the fold runs through the top row of cells,
-        and the top corner row is the row below it, mirrored.
+        pivot, as in NEMO's ORCA2 and ORCA025 grids) the fold runs through the top
+        row of cells, and the top corner row is the row below it, mirrored. A pole
+        declared at another column (xgcm's ``"pole"`` key, e.g. Oceananigans' T pivot
+        at X = -1/2) moves the mirror; a pole below the top row is refused.
         """
         out = []
         for fold_axis, seam_axis in (("Y", "X"), ("X", "Y")):
@@ -259,6 +261,11 @@ class CornerTopology:
                 continue
             pivot_on_seam = _pivot_kind_on_seam(padding["fold"], seam_axis)
             pivot_on_fold = _pivot_kind(padding["fold"], fold_axis, "fold")
+            # An explicit pole location (xgcm's optional "pole" key) moves the
+            # pole along the seam; along the fold axis only the default (the top
+            # row of cells) is supported here.
+            pole = dict(padding.get("pole", {}))
+            pole_seam = _pole2(pole, seam_axis, pivot_on_seam)
             if fold_axis == "Y":
                 seam_len, fold_hi = self.nqx, self.nqy - 1
                 def slots(K, row):
@@ -268,7 +275,22 @@ class CornerTopology:
                 def slots(K, row):
                     return np.stack([np.zeros_like(K), K, np.full_like(K, row)], -1)
             K = np.arange(seam_len)
-            mirror = fold_mirror(K, seam_len, pivot_on_seam)
+            mirror = fold_mirror(K, seam_len, pivot_on_seam, pole_seam)
+            default_fold = 2 * fold_hi - (0 if pivot_on_fold == "edge" else 1)
+            pole_fold = _pole2(pole, fold_axis, pivot_on_fold)
+            if pole_fold is not None and pole_fold != default_fold:
+                raise NotImplementedError(
+                    f"A fold pole at {fold_axis} = {pole_fold / 2} is not on the top "
+                    f"row of cells ({fold_axis} = {default_fold / 2}). sectionate "
+                    "only supports folds whose pole is on the top row: trim any halo "
+                    "rows above the fold from the grid."
+                )
+            unknown = set(pole) - {fold_axis, seam_axis}
+            if unknown:
+                raise ValueError(
+                    f"Fold pole axes {sorted(unknown)} are neither the fold axis "
+                    f"{fold_axis!r} nor the seam axis {seam_axis!r}."
+                )
             # Where the pole sits on a corner row (F or V pivot), that top corner row is
             # the fold line and is glued to itself. Where it sits on a row of cell
             # centres (T or U pivot), the fold line runs through the top row of cells,
@@ -1119,22 +1141,44 @@ def _tangential_is_forward(axis, side, axis2, side2):
     return _rot90(tan1, k) == tan2
 
 
-def fold_mirror(K, seam_len, pivot_on_seam):
+def fold_mirror(K, seam_len, pivot_on_seam, pole2=None):
     """
     The corner across a bipolar fold from corner `K` of the seam row.
 
     On the 'outer' lattice the seam row has `seam_len` corner slots, the last of
     which repeats the first (the periodic wrap), so it spans ``n = seam_len - 1``
-    cells. Mirroring about the pole sends corner ``K`` to ``(c - K) mod n``, where
-    ``c = 0`` when the pole sits on a corner along the seam (an F- or U-point pivot)
-    and ``c = 1`` when it sits on a cell centre (a T- or V-point pivot).
+    cells. Mirroring about a pole at ``x_p`` sends corner ``K`` to
+    ``(2 x_p - K) mod n``. ``pole2`` is ``2 x_p``; by default the pole sits at
+    ``x_p = 0`` when it is on a corner along the seam (an F- or U-point pivot) and
+    ``x_p = 1/2`` when it is on a cell centre (a T- or V-point pivot), as in xgcm.
+    Models differ (Oceananigans' T pivot has ``x_p = -1/2``), so xgcm's fold
+    padding can state the pole explicitly with a ``"pole"`` key.
 
     This is the mirror xgcm uses when it pads a halo across the fold (for the
     'outer' position), so a fold means the same thing here as it does there; a
     test checks the two agree.
     """
-    c = 0 if pivot_on_seam == "edge" else 1
-    return (c - np.asarray(K)) % (seam_len - 1)
+    if pole2 is None:
+        pole2 = 0 if pivot_on_seam == "edge" else 1
+    return (pole2 - np.asarray(K)) % (seam_len - 1)
+
+
+def _pole2(pole, axis, kind):
+    """
+    Twice a fold pole's coordinate along `axis` from xgcm's ``"pole"`` mapping, or
+    None when it is not given. The coordinate must lie on the pivot's sublattice:
+    a whole number of cells on an edge (`kind` "edge"), a half-integer on a centre.
+    """
+    if axis not in pole:
+        return None
+    coord = pole[axis]
+    pole2 = int(round(2 * float(coord)))
+    if pole2 != 2 * float(coord) or ("center" if pole2 % 2 else "edge") != kind:
+        raise ValueError(
+            f"Fold pole {axis} = {coord!r} must be a {'half-integer' if kind == 'center' else 'whole number'} "
+            f"for a pivot on a cell {kind} along {axis!r}."
+        )
+    return pole2
 
 
 # Where the pole of each named fold pivot sits, along the seam (X) and the fold (Y)
