@@ -19,7 +19,7 @@ dependencies = [
     "numpy",
     "scipy",
     "xarray",
-    "xgcm >= 0.10.1",
+    "xgcm >= 0.10.2",
 ]
 
 [project.urls]

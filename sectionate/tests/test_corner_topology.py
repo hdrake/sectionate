@@ -496,3 +496,52 @@ def test_fold_mirror_matches_xgcm(pivot, seam_len):
     np.testing.assert_array_equal(
         fold_mirror(K, seam_len, kind), _seam_partner_indices("outer", kind, seam_len)
     )
+
+
+# ------------------------------------------------------- an explicit fold pole
+
+
+@pytest.mark.parametrize("seam_len", [5, 9, 13])
+@pytest.mark.parametrize("pole2", [-3, -1, 0, 1, 4, 7, 20])
+def test_fold_mirror_reflects_about_any_pole(seam_len, pole2):
+    """`fold_mirror` sends corner K to the corner reflected about x_p = pole2 / 2."""
+    from sectionate.topology import fold_mirror
+
+    n = seam_len - 1
+    K = np.arange(seam_len)
+    expected = np.array([(pole2 - k) % n for k in K])
+    kind = "edge" if pole2 % 2 == 0 else "center"
+    np.testing.assert_array_equal(fold_mirror(K, seam_len, kind, pole2), expected)
+
+
+@pytest.mark.parametrize("pivot, x_pole", [("T", -0.5), ("T", 2.5), ("F", 3), ("U", -2)])
+def test_fold_pole_moves_the_seam_gluing(pivot, x_pole):
+    """
+    A pole declared at X = x_p glues the top corner row by K -> 2 x_p - K. For
+    Oceananigans' T pivot (x_p = -1/2) that is K -> -1 - K, one corner away from
+    NEMO's (x_p = +1/2), which is the default.
+    """
+    nx, ny = 8, 4
+    grid = _single_tile_grid(nx, ny, "periodic", {"fold": pivot, "pole": {"X": x_pole}})
+    ct = CornerTopology(grid)
+    top = ct.node_id[0, ct.nqy - 1, :nx]
+    partner_row = ct.nqy - 1 if pivot == "F" else ct.nqy - 2
+    partner = ct.node_id[0, partner_row, :nx]
+    for K in range(nx):
+        assert top[K] == partner[int(2 * x_pole - K) % nx]
+
+
+def test_fold_pole_default_location_matches_no_pole():
+    """Declaring the default pole explicitly changes nothing."""
+    plain = CornerTopology(_single_tile_grid(8, 4, "periodic", {"fold": "T"}))
+    explicit = CornerTopology(
+        _single_tile_grid(8, 4, "periodic", {"fold": "T", "pole": {"X": 0.5, "Y": 3.5}})
+    )
+    np.testing.assert_array_equal(plain.node_id, explicit.node_id)
+
+
+def test_fold_pole_below_the_top_row_is_refused():
+    """A pole below the top row of cells (halo rows kept) is not supported: raise."""
+    grid = _single_tile_grid(8, 4, "periodic", {"fold": "T", "pole": {"Y": 2.5}})
+    with pytest.raises(NotImplementedError, match="trim any halo rows"):
+        CornerTopology(grid)
