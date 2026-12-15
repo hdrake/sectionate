@@ -842,8 +842,9 @@ def test_closed_loops_across_the_fold_enclose_what_they_should(make_grid):
             assert got == pytest.approx(want, abs=1.e-10), (source, sink)
 
 
-# Segments whose route depends on the direction of travel, found by random search on
-# these fixtures; each lists (curve, lons, lats) from one end to the other.
+# Segments whose route depended on the direction of travel before the walk was made to
+# always start from the lower-numbered end, found by random search on these fixtures;
+# each lists (curve, lons, lats) from one end to the other.
 _REVERSAL_CASES = [
     ("great circle", [177.488, 294.142], [72.184, 62.733]),
     ("latitude circle", [117.846, 286.008], [87.325, 87.325]),
@@ -854,11 +855,6 @@ _REVERSAL_CASES = [
 
 
 @bipolar_grids
-@pytest.mark.xfail(strict=True, reason=(
-    "Not fold-specific (a 10-degree lat-lon grid shows it too): the walk is a greedy "
-    "descent towards the far end, so the two directions make different choices. On a "
-    "'latitude circle' segment whose ends snapped to different latitudes, "
-    "|lat - lat1| + |lat - lat2| is flat between them and index order decides."))
 def test_reversed_segment_visits_the_same_corners(make_grid):
     """`infer_grid_path` documents that the route does not depend on which end it
     starts from: reversing a segment must visit the same physical corners (seam

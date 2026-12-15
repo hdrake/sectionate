@@ -96,3 +96,58 @@ def test_zonal_and_meridional_segments_reversible():
     # A purely zonal section reverses exactly under "latitude circle" too.
     _assert_reverse_equal(grid, np.array([2.0, 10.0, 20.0]), np.array([-6.0, -6.0, -6.0]),
                           curve="latitude circle")
+
+
+def _global_latlon_grid(dlon=10.):
+    """A global, zonally periodic 'outer' latitude-longitude grid."""
+    xq = np.arange(0., 360. + dlon / 2, dlon); xh = 0.5 * (xq[:-1] + xq[1:])
+    yq = np.arange(-80., 80. + dlon / 2, dlon); yh = 0.5 * (yq[:-1] + yq[1:])
+    nx, ny = xh.size, yh.size
+    ds = xr.Dataset(coords={
+        "xq": xq, "yq": yq, "xh": xh, "yh": yh,
+        "geolon_c": (("yq", "xq"), np.broadcast_to(xq, (ny + 1, nx + 1))),
+        "geolat_c": (("yq", "xq"), np.broadcast_to(yq[:, None], (ny + 1, nx + 1))),
+        "geolon": (("yh", "xh"), np.broadcast_to(xh, (ny, nx))),
+        "geolat": (("yh", "xh"), np.broadcast_to(yh[:, None], (ny, nx))),
+    })
+    return xgcm.Grid(ds, coords={"X": {"outer": "xq", "center": "xh"},
+                                 "Y": {"outer": "yq", "center": "yh"}},
+                     padding={"X": "periodic", "Y": "extend"}, autoparse_metadata=False)
+
+
+def _node_route(grid, sec):
+    """The physical corners a section visits, with a seam crossing's two spellings of one
+    corner collapsed to one."""
+    from sectionate.topology import corner_topology
+    ct = corner_topology(grid)
+    i, j, f = (np.asarray(a) for a in sec[:3])
+    f = np.zeros_like(i) if f is None or np.ndim(f) == 0 else f
+    nodes = ct.node_id[f, j + ct.t, i + ct.t].tolist()
+    return [n for k, n in enumerate(nodes) if k == 0 or n != nodes[k - 1]]
+
+
+def _cube():
+    from sectionate.tests.test_cube_left_grid import cube_left_grid
+    return cube_left_grid()[0]
+
+
+@pytest.mark.parametrize("make_grid", [_global_latlon_grid, _cube], ids=["lat-lon", "cube"])
+@pytest.mark.parametrize("curve", ["great circle", "latitude circle"])
+def test_random_segments_take_one_route_whichever_end_they_start_from(make_grid, curve):
+    """Two regions that share a boundary trace it in opposite senses, so the route
+    between two waypoints must not depend on which one it starts from. Before the walk
+    always started from one canonical end, 11 of 300 random great-circle segments on the
+    10-degree lat-lon grid came back by a different route."""
+    grid = make_grid()
+    rng = np.random.default_rng(7)
+    for _ in range(150):
+        lon1, lon2 = rng.uniform(0., 360., 2)
+        lat1 = rng.uniform(-70., 70.)
+        lat2 = lat1 if curve == "latitude circle" else rng.uniform(-70., 70.)
+        if curve == "latitude circle":
+            lon2 = lon1 + rng.uniform(5., 150.) * rng.choice([-1, 1])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            fwd = grid_section(grid, [lon1, lon2], [lat1, lat2], curve=curve)
+            rev = grid_section(grid, [lon2, lon1], [lat2, lat1], curve=curve)
+        assert _node_route(grid, fwd) == _node_route(grid, rev)[::-1], (lon1, lat1, lon2, lat2)
