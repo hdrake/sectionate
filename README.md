@@ -47,8 +47,18 @@ changes:
   travel, from the first waypoint to the last, and a `UserWarning` says so. Some open
   sections change sign relative to 0.3.
 - **Removed functions:** `create_section`, `create_section_composite`,
-  `infer_grid_path_from_geo`, `fold_partner_offset` and `stereographic_projection`. Use
-  `grid_section`, and `is_section_counterclockwise` for a loop's orientation.
+  `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx` and
+  `stereographic_projection`. Use `grid_section`, and `is_section_counterclockwise` for a
+  loop's orientation. `sectionate.infer_grid_path` is no longer exported: the walk is now
+  `sectionate.walk.infer_grid_path`, which takes corner nodes and a topology. In
+  `sectionate.gridutils`, `check_symmetric` is now `check_outer` (True only for
+  `"outer"` corners; see `corner_position`).
+- **Closed sections:** inside is the side of the loop that does not contain the North
+  Pole, as before, now decided exactly; `positive_in=(lon, lat)` names a point inside
+  instead.
+- **Tracers:** `extract_tracer` averages the cells that really are on either side of each
+  face, across periodic boundaries, folds and tile seams, and takes the one cell of a
+  face on a wall. A tracer value of exactly zero is no longer turned into NaN.
   `convergent_transport` no longer takes `layer` or `interface`: declare the vertical
   axis on the grid instead.
 - **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and

@@ -122,7 +122,7 @@ backwards gives the same corners in reverse, a property the test suite pins down
 Two details finish the rule:
 
 - **near-ties are broken by index.** Candidates whose deviation is within
-  `WALK_DEVIATION_ATOL` (1e-9 radians) of the best are treated as tied, and the one with the
+  `sectionate.walk.WALK_DEVIATION_ATOL` (1e-9 radians) of the best are treated as tied, and the one with the
   lowest `(face, j, i)` wins. Without this, a genuine geometric tie would resolve differently
   on different platforms, because it would come down to floating-point noise.
 - **arriving needs no special case.** The walk stops when it reaches the end *corner*, which is
