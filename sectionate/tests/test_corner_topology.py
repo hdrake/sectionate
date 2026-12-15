@@ -500,19 +500,6 @@ def test_fold_mirror_matches_xgcm(pivot, seam_len):
 
 # ------------------------------------------------------- an explicit fold pole
 
-def _xgcm_has_fold_pole():
-    """Whether this xgcm accepts the fold padding's optional "pole" key."""
-    try:
-        _single_tile_grid(4, 2, "periodic", {"fold": "T", "pole": {"X": 0.5}})
-    except ValueError:
-        return False
-    return True
-
-
-needs_fold_pole = pytest.mark.skipif(
-    not _xgcm_has_fold_pole(), reason="this xgcm has no fold 'pole' option"
-)
-
 
 @pytest.mark.parametrize("seam_len", [5, 9, 13])
 @pytest.mark.parametrize("pole2", [-3, -1, 0, 1, 4, 7, 20])
@@ -527,7 +514,6 @@ def test_fold_mirror_reflects_about_any_pole(seam_len, pole2):
     np.testing.assert_array_equal(fold_mirror(K, seam_len, kind, pole2), expected)
 
 
-@needs_fold_pole
 @pytest.mark.parametrize("pivot, x_pole", [("T", -0.5), ("T", 2.5), ("F", 3), ("U", -2)])
 def test_fold_pole_moves_the_seam_gluing(pivot, x_pole):
     """
@@ -545,7 +531,6 @@ def test_fold_pole_moves_the_seam_gluing(pivot, x_pole):
         assert top[K] == partner[int(2 * x_pole - K) % nx]
 
 
-@needs_fold_pole
 def test_fold_pole_default_location_matches_no_pole():
     """Declaring the default pole explicitly changes nothing."""
     plain = CornerTopology(_single_tile_grid(8, 4, "periodic", {"fold": "T"}))
@@ -555,7 +540,6 @@ def test_fold_pole_default_location_matches_no_pole():
     np.testing.assert_array_equal(plain.node_id, explicit.node_id)
 
 
-@needs_fold_pole
 def test_fold_pole_below_the_top_row_is_refused():
     """A pole below the top row of cells (halo rows kept) is not supported: raise."""
     grid = _single_tile_grid(8, 4, "periodic", {"fold": "T", "pole": {"Y": 2.5}})

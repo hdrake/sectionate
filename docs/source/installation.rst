@@ -5,7 +5,7 @@ Requirements
 ^^^^^^^^^^^^
 
 sectionate is compatible with python 3 (>= version 3.11). It requires xgcm
-(>= version 0.10.1).
+(>= version 0.10.2).
 
 Installation from Conda Forge
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

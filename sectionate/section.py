@@ -395,7 +395,7 @@ def grid_section(grid, lons, lats, curve="great circle", **removed):
         raise ValueError(
             "grid_section no longer takes `topology`: since sectionate 0.4 it is read from "
             "the xgcm.Grid itself. Declare a zonally periodic axis with padding='periodic' and "
-            "a tripolar fold with padding={'Y': {'fold': ...}} (xgcm >= 0.10.1) instead."
+            "a tripolar fold with padding={'Y': {'fold': ...}} (xgcm >= 0.10.2) instead."
         )
     if removed:
         raise TypeError(f"grid_section got unexpected keyword arguments {sorted(removed)}.")
