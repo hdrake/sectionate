@@ -14,7 +14,7 @@ import xgcm
 
 from sectionate.gridutils import get_geo_corners
 from sectionate.section import grid_section, distance_on_unit_sphere
-from sectionate.topology import Identification, corner_topology, declare_identifications
+from sectionate.topology import corner_topology
 from sectionate.transports import convergent_transport, uvindices_from_qindices
 
 
@@ -555,32 +555,20 @@ def tpivot_grid(symmetric, seed=0):
     if not symmetric:
         ds = ds.isel(xq=slice(1, None), yq=slice(1, None))
         position = "right"
-    return _declare_tpivot_fold(xgcm.Grid(
-        ds,
-        coords={"X": {"center": "xh", position: "xq"}, "Y": {"center": "yh", position: "yq"}},
-        padding={"X": "periodic", "Y": "extend"},
-        autoparse_metadata=False,
-    ))
+    return _xgrid(ds, position, "center")
 
 
-def _declare_tpivot_fold(grid):
-    """
-    Declare a T-pivot fold as an explicit `Identification`: the top row of corners is the
-    row below it, mirrored, (top, I) == (top - 1, NX + 1 - I) on the 'outer' lattice.
-
-    `CornerTopology` reads only the seam mirror from a ``{"fold": ...}`` padding and always
-    glues the top corner row to itself, which is an F-pivot fold; ``{"fold": "center"}``
-    is therefore not a T-pivot fold here (`test_wrong_pivot_is_reported_by_validate_positions`).
-    The T-pivot identification is still an affine map on the corner lattice, so it is
-    handed in through `declare_identifications`, with the Y axis padded as a wall.
-    """
-    ct = corner_topology(grid)
-    top = ct.nqy - 1
-    I = np.arange(ct.nqx)
-    a = np.stack([0*I, np.full_like(I, top), I], -1)
-    b = np.stack([0*I, np.full_like(I, top - 1), (NX + 1 - I) % NX], -1)
-    declare_identifications(grid, [Identification(a, b, name="T-pivot fold")])
-    return grid
+def test_tpivot_fold_glues_the_top_corner_row_to_the_row_below():
+    """With the pole on a tracer point, the fold runs through the top row of cells, so
+    corner (top, I) is corner (top - 1, NX + 1 - I) on the 'outer' lattice."""
+    for symmetric in (True, False):
+        ct = corner_topology(tpivot_grid(symmetric))
+        top = ct.nqy - 1
+        I = np.arange(ct.nqx)
+        a = ct.node_id[0, top, I]
+        b = ct.node_id[0, top - 1, (NX + 1 - I) % NX]
+        np.testing.assert_array_equal(a, b)
+        assert ct.validate_positions() < 1.0
 
 
 BIPOLAR_GRIDS = {
@@ -636,9 +624,8 @@ def test_wrong_pivot_is_reported_by_validate_positions():
     caught, by `validate_positions`."""
     with pytest.raises(ValueError, match="disagree with the declared topology"):
         corner_topology(_xgrid(fpivot_grid(False)._ds, "right", "center")).validate_positions()
-    for pivot in ("corner", "center"):
-        with pytest.raises(ValueError, match="disagree with the declared topology"):
-            corner_topology(_xgrid(tpivot_grid(False)._ds, "right", pivot)).validate_positions()
+    with pytest.raises(ValueError, match="disagree with the declared topology"):
+        corner_topology(_xgrid(tpivot_grid(False)._ds, "right", "corner")).validate_positions()
 
 
 @bipolar_grids
@@ -717,11 +704,6 @@ def test_periodic_seam_without_velocity_point_coordinates():
     assert abs(transport) < 1.e-10
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #54): `extract_tracer` indexes the "
-    "neighbouring tracer cells modulo the array length, so at the fold it averages with the "
-    "cell at the southern edge of the grid instead of the cell across the fold, and at the "
-    "southern edge it wraps to the top row."))
 @pytest.mark.parametrize("make_grid", [
     lambda: fpivot_grid(True), lambda: fpivot_grid(False), vpivot_grid,
 ], ids=["symmetric", "non-symmetric", "V-pivot"])
@@ -753,11 +735,6 @@ def test_tracer_on_fold_row_uses_cell_across_fold(make_grid):
         assert np.isclose(random[k], values[-1, nearest].mean())
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #54): `extract_tracer` indexes the "
-    "neighbouring tracer cells modulo the array length, so at the fold it averages with the "
-    "cell at the southern edge of the grid instead of the cell across the fold, and at the "
-    "southern edge it wraps to the top row."))
 def test_tracer_at_edge_of_grid_uses_interior_cell():
     """A V point on the southern edge of the grid has one cell next to it; the tracer is that cell's."""
     from sectionate.tracers import extract_tracer
@@ -787,11 +764,6 @@ def _cells_used_by_extract_tracer(grid, i_c, j_c):
     return np.rint(mean - root).astype(int) - 1, np.rint(mean + root).astype(int) - 1
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Capability missing in 0.4 (present in v0.3.6, #54): `extract_tracer` indexes the "
-    "neighbouring tracer cells modulo the array length, so at the fold it averages with the "
-    "cell at the southern edge of the grid instead of the cell across the fold, and at the "
-    "southern edge it wraps to the top row."))
 @pytest.mark.parametrize("symmetric", [True, False])
 def test_tracer_across_tpivot_fold(symmetric):
     """Each velocity point lies halfway between the two cells whose tracer values are

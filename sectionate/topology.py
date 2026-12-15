@@ -243,9 +243,12 @@ class CornerTopology:
         A fold is declared in xgcm as an axis padding such as
         ``padding={"X": "periodic", "Y": {"fold": "corner"}}``: the fold axis is the
         one whose padding names a ``"fold"`` pivot, and the seam runs along the other
-        (periodic) axis. The seam row is the *high* edge of the fold axis, and it is
-        glued to itself: corner ``K`` along it is the same point as its mirror about
-        the pole, ``fold_mirror(K)``.
+        (periodic) axis. The seam row is the *high* edge of the fold axis. With the
+        pole on a corner row (an F- or V-point pivot) it is glued to itself: corner
+        ``K`` along it is the same point as its mirror about the pole,
+        ``fold_mirror(K)``. With the pole on a row of cell centres (a T- or U-point
+        pivot, as in NEMO's ORCA grids) the fold runs through the top row of cells,
+        and the top corner row is the row below it, mirrored.
         """
         out = []
         for fold_axis, seam_axis in (("Y", "X"), ("X", "Y")):
@@ -255,17 +258,24 @@ class CornerTopology:
             if not (isinstance(padding, Mapping) and "fold" in padding):
                 continue
             pivot_on_seam = _pivot_kind_on_seam(padding["fold"], seam_axis)
+            pivot_on_fold = _pivot_kind(padding["fold"], fold_axis, "fold")
             if fold_axis == "Y":
                 seam_len, fold_hi = self.nqx, self.nqy - 1
-                def slots(K):
-                    return np.stack([np.zeros_like(K), np.full_like(K, fold_hi), K], -1)
+                def slots(K, row):
+                    return np.stack([np.zeros_like(K), np.full_like(K, row), K], -1)
             else:
                 seam_len, fold_hi = self.nqy, self.nqx - 1
-                def slots(K):
-                    return np.stack([np.zeros_like(K), K, np.full_like(K, fold_hi)], -1)
+                def slots(K, row):
+                    return np.stack([np.zeros_like(K), K, np.full_like(K, row)], -1)
             K = np.arange(seam_len)
             mirror = fold_mirror(K, seam_len, pivot_on_seam)
-            out.append(Identification(slots(K), slots(mirror), name=f"fold {fold_axis}"))
+            # Where the pole sits on a corner row (F or V pivot), that top corner row is
+            # the fold line and is glued to itself. Where it sits on a row of cell
+            # centres (T or U pivot), the fold line runs through the top row of cells,
+            # so the corner row above it is the corner row below it, mirrored.
+            partner_row = fold_hi if pivot_on_fold == "edge" else fold_hi - 1
+            out.append(Identification(slots(K, fold_hi), slots(mirror, partner_row),
+                                      name=f"fold {fold_axis}"))
         return out
 
     # ------------------------------------------- multi-tile seam identifications
@@ -770,9 +780,18 @@ class CornerTopology:
         The tracer cells on either side of the edge from `node_a` to `node_b`, as
         native `(face, j, i)` indices: two for an interior edge, including one that
         runs along a periodic boundary, a fold or a tile seam, and one for an edge
-        on a wall.
+        on a wall. A cell stored twice (the top row of a T- or U-point fold) counts once.
         """
-        cells = sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+        shared = sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+        # One physical cell can be stored twice: across a T- or U-point fold the top row
+        # of cells is its own mirror image. Two stored cells with the same four corners
+        # are the same cell; keep its first spelling.
+        cells, seen = [], set()
+        for cell in shared:
+            corners = self._cell_corners(cell)
+            if corners not in seen:
+                seen.add(corners)
+                cells.append(cell)
         if not 1 <= len(cells) <= 2:
             raise ValueError(
                 f"The edge between corners {node_a} and {node_b} borders {len(cells)} cells, "
@@ -780,6 +799,11 @@ class CornerTopology:
                 "corners are not neighbours."
             )
         return cells
+
+    def _cell_corners(self, cell):
+        """The physical corners (node ids) of the stored cell `(face, j, i)`, as a set."""
+        f, j, i = cell
+        return frozenset(int(self.node_id[f, j + dj, i + di]) for dj in (0, 1) for di in (0, 1))
 
     def _cells_of_edge(self, node_a, node_b):
         """The (one or two) tracer cells an edge separates, as global ids."""
@@ -1113,26 +1137,37 @@ def fold_mirror(K, seam_len, pivot_on_seam):
     return (c - np.asarray(K)) % (seam_len - 1)
 
 
-def _pivot_kind_on_seam(pivot, seam_axis):
-    """
-    Whether a fold's pole sits on a corner ("edge") or a cell centre ("center")
-    along the seam axis, from xgcm's fold pivot declaration.
+# Where the pole of each named fold pivot sits, along the seam (X) and the fold (Y)
+# axis: on a cell edge/corner ("edge") or a cell centre ("center"). As in xgcm.
+_PIVOT_KINDS = {
+    "center": {"seam": "center", "fold": "center"}, "t": {"seam": "center", "fold": "center"},
+    "corner": {"seam": "edge", "fold": "edge"}, "f": {"seam": "edge", "fold": "edge"},
+    "u": {"seam": "edge", "fold": "center"},
+    "v": {"seam": "center", "fold": "edge"},
+}
 
-    The pivot is either a name -- "corner"/"f" and "u" put the pole on a corner along
-    the seam, "center"/"t" and "v" on a cell centre -- or an explicit
-    ``{axis: position}`` mapping, in which only the seam axis' position matters.
+
+def _pivot_kind(pivot, axis, role):
+    """
+    Whether a fold's pole sits on a corner/edge ("edge") or a cell centre ("center")
+    along `axis`, which plays `role` ("seam" or "fold"), from xgcm's fold pivot
+    declaration: a name (T/center, F/corner, U, V) or an explicit ``{axis: position}``
+    mapping, where an axis left out is "center", as in xgcm.
     """
     if isinstance(pivot, str):
-        names = {"corner": "edge", "f": "edge", "u": "edge",
-                 "center": "center", "t": "center", "v": "center"}
-        if pivot.lower() not in names:
+        if pivot.lower() not in _PIVOT_KINDS:
             raise ValueError(
-                f"Unknown fold pivot {pivot!r}; expected one of {sorted(names)} or an "
+                f"Unknown fold pivot {pivot!r}; expected one of {sorted(_PIVOT_KINDS)} or an "
                 "{axis: position} mapping, as xgcm accepts."
             )
-        return names[pivot.lower()]
-    position = dict(pivot).get(seam_axis, "center")
+        return _PIVOT_KINDS[pivot.lower()][role]
+    position = dict(pivot).get(axis, "center")
     return "center" if position == "center" else "edge"
+
+
+def _pivot_kind_on_seam(pivot, seam_axis):
+    """Where a fold's pole sits along the seam axis (see `_pivot_kind`)."""
+    return _pivot_kind(pivot, seam_axis, "seam")
 
 
 def _corner_coord_dict(grid):
