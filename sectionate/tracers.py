@@ -23,8 +23,8 @@ def extract_tracer(
     Extract tracer data on cell thickness grid along the grid path
     of (i_c, j_c) for plotting.
 
-    PARAMETERS:
-    -----------
+    Parameters
+    ----------
     name:
         name of variable in `grid._ds`
     grid: xgcm.Grid
@@ -40,9 +40,8 @@ def extract_tracer(
         created. For "MOM-tripolar", the cell on the far side of a velocity point on the top row of
         vorticity points is the cell across the tripolar fold.
 
-    RETURNS:
-    --------
-
+    Returns
+    -------
     xarray.DataArray with data interpolated to the U and V points along the section: the mean of the
     two tracer cells either side of each velocity point, or the value of the one cell there is if the
     other is missing (NaN) or would lie beyond a non-periodic edge of the grid.
