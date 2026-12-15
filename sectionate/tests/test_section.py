@@ -58,6 +58,40 @@ def test_grid_section_on_grid_with_vertical_axis():
         np.testing.assert_array_equal(a, b)
 
 
+def test_horizontal_fields_on_grid_with_vertical_axis():
+    """MOM6-community/sectionate#52 and hdrake/regionate#24: a horizontal (2D) field on a
+    grid that also registers a vertical axis -- a sea-surface height, a depth mask, a
+    vertically integrated transport -- gives the same transports and tracer section as
+    on the horizontal-only grid, as do 3D fields."""
+    from sectionate.section import grid_section
+    from sectionate.transports import convergent_transport
+    from sectionate.tracers import extract_tracer
+    rng = np.random.default_rng(52)
+    ny, nx = lat.shape
+    fields = {
+        "u2": (("yh", "xq"), rng.random((ny, nx))), "v2": (("yq", "xh"), rng.random((ny, nx))),
+        "T2": (("yh", "xh"), rng.random((ny, nx))),
+        "u3": (("z_l", "yh", "xq"), rng.random((2, ny, nx))),
+        "v3": (("z_l", "yq", "xh"), rng.random((2, ny, nx))),
+        "T3": (("z_l", "yh", "xh"), rng.random((2, ny, nx))),
+    }
+    plain, with_z = _latlon_grid(), _latlon_grid(vertical_axis=True)
+    with_z._ds = with_z._ds.assign(fields)
+    plain._ds = plain._ds.assign({k: v for k, v in fields.items() if k.endswith("2")})
+    lons, lats = [10., 40., 40., 10.], [-10., -10., 20., -10.]
+    i_c, j_c, f_c, _, _ = grid_section(with_z, lons, lats)
+
+    def outputs(grid, d):
+        conv = convergent_transport(grid, i_c, j_c, f_c=f_c, utr=f"u{d}", vtr=f"v{d}")
+        tracer = extract_tracer(f"T{d}", grid, i_c, j_c, f_c=f_c)
+        return conv["conv_mass_transport"].values, tracer.values
+
+    for a, b in zip(outputs(plain, 2), outputs(with_z, 2)):
+        np.testing.assert_array_equal(a, b)
+    conv3, tracer3 = outputs(with_z, 3)
+    assert conv3.shape[0] == 2 and tracer3.shape[0] == 2
+
+
 def test_distance_on_unit_sphere():
     from sectionate.section import distance_on_unit_sphere
 

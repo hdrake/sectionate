@@ -1,7 +1,3 @@
-import itertools
-import numpy as np
-import xarray as xr
-from xgcm.padding import pad as _module_pad
 
 def get_facedim(grid):
     """
@@ -17,35 +13,6 @@ def get_facedim(grid):
     str or None
     """
     return getattr(grid, "_facedim", None)
-
-def _pad_axes(grid, dims):
-    """
-    Names of the `grid` axes that `dims` spans.
-
-    `xgcm.padding.pad` iterates the whole `padding_width` mapping it is given and
-    looks each axis' position up in the array being padded, so an axis the array
-    has no dimension for is an error rather than a no-op. The arrays padded in
-    this module are the horizontal corner/center index arrays built a few lines
-    above each call, so passing `grid.axes` wholesale makes them fail on any grid
-    that registers a vertical axis -- which every real model grid does. Deriving
-    the list from the array's own dims keeps padding independent of whatever
-    *other* axes the grid happens to carry.
-
-    Parameters
-    ----------
-    grid: xgcm.Grid
-    dims: iterable of str
-        Dimension names of the array about to be padded.
-
-    Returns
-    -------
-    list of str
-    """
-    dims = set(dims)
-    return [
-        name for name, axis in grid.axes.items()
-        if dims & set(axis.coords.values())
-    ]
 
 def corner_position(grid):
     """
