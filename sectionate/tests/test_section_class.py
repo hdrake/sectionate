@@ -102,8 +102,9 @@ def test_node_ids_are_derived_and_survive_a_save_roundtrip(tmp_path):
     path = tmp_path / "box.json"
     save_gridded_section(str(path), sec)
     back = load_gridded_section(str(path), grid)
-    for name in ("i_c", "j_c", "f_c", "n_c"):
+    for name in ("i_c", "j_c", "f_c", "n_c", "lons_c", "lats_c"):
         np.testing.assert_array_equal(getattr(sec, name), getattr(back, name))
+    assert back.coords == sec.coords    # the waypoints, not the traced corners
 
     # built by hand from the same indices: same nodes, no repair pass needed
     hand = GriddedSection(Section("hand", (sec.lons_c, sec.lats_c)), grid,
@@ -162,3 +163,12 @@ def test_a_section_needs_two_waypoints():
     from sectionate.section import grid_section
     with pytest.raises(ValueError, match="two waypoints"):
         grid_section(grid, [10.], [0.])
+
+
+def test_join_sections_refuses_gridded_sections():
+    """Aligning may reverse a section, which a GriddedSection's indices would not follow."""
+    import pytest
+    from sectionate.section import Section, GriddedSection, join_sections
+    a = GriddedSection(Section("a", ([0., 120.], [-40., -40.])), grid)
+    with pytest.raises(TypeError, match="GriddedSection"):
+        join_sections("p", a, Section("b", ([-120., 0.], [-40., -40.])))

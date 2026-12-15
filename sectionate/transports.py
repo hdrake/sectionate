@@ -417,10 +417,17 @@ def convergent_transport(
     # As the caller asked, for the output's metadata (a mask is recorded as "mask").
     positive_in_requested = "mask" if isinstance(positive_in, mask_types) else str(positive_in)
     inside_point = None
-    if isinstance(positive_in, tuple):
+    if isinstance(positive_in, (tuple, list)) or (
+        isinstance(positive_in, np.ndarray) and positive_in.ndim == 1 and positive_in.dtype != bool
+    ):
         if len(positive_in) != 2:
             raise ValueError("`positive_in` given as a point must be (lon, lat), in degrees.")
-        inside_point, positive_in = positive_in, True
+        inside_point, positive_in = tuple(float(x) for x in positive_in), True
+    elif not isinstance(positive_in, (bool, np.bool_) + mask_types):
+        raise TypeError(
+            "`positive_in` must be True or False, a (lon, lat) point inside the region, or a "
+            f"boolean cell mask; got {positive_in!r}."
+        )
     if isinstance(positive_in, mask_types):
         positive_in = is_mask_inside(positive_in, grid, sect)
 

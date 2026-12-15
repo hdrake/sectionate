@@ -2,6 +2,7 @@ import json
 import os
 
 from sectionate import Section, GriddedSection
+from sectionate.section import lonlat_from_coords
 
 def load_sections_from_catalog(filename):
     """
@@ -133,8 +134,12 @@ def save_gridded_section(filepath, gridded_section):
     -------
     None
     """
+    lons, lats = lonlat_from_coords(gridded_section.coords)
     data = {
         "name": gridded_section.name,
+        # The waypoints the section was asked to follow, and the corners it was traced on.
+        "lons": [float(x) for x in lons],
+        "lats": [float(x) for x in lats],
         "lons_c": [float(x) for x in gridded_section.lons_c],
         "lats_c": [float(x) for x in gridded_section.lats_c],
         "i_c": [int(x) for x in gridded_section.i_c],
@@ -169,8 +174,9 @@ def load_gridded_section(filepath, grid):
         data = json.load(f)
 
     name = data["name"]
-    coords = (data["lons_c"], data["lats_c"])
-    section = Section(name,coords)
+    # Files saved before the waypoints were written have only the corners; those stand in.
+    coords = (data.get("lons", data["lons_c"]), data.get("lats", data["lats_c"]))
+    section = Section(name, coords)
     return GriddedSection(
         section,
         grid,

@@ -44,9 +44,9 @@ changes:
   point's tile index (zeros on a single-tile grid). Pass it on to the transport and
   tracer functions; it is required on a multi-tile grid.
 - **Open sections use a left-of-transect sign.** For a section that does not end on the
-  corner it started from, `positive_in=True` means positive transport to the left of the direction of
-  travel, from the first waypoint to the last, and a `UserWarning` says so. Some open
-  sections change sign relative to 0.3.
+  corner it started from, `positive_in=True` means positive transport to the left of the
+  direction of travel, from the first waypoint to the last, and a `UserWarning` says so.
+  Some open sections change sign relative to 0.3.
 - **Removed functions:** `create_section`, `create_section_composite`,
   `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx` and
   `stereographic_projection`. Use `grid_section`, and `is_section_counterclockwise` for a
@@ -55,8 +55,10 @@ changes:
   `sectionate.gridutils`, `check_symmetric` is now `check_outer` (True only for
   `"outer"` corners; see `corner_position`).
 - **Closed sections:** inside is the side of the loop that does not contain the North
-  Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)` names a point inside
-  instead.
+  Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)`
+  names a point inside instead.
+- **`join_sections`** takes waypoint `Section`s only; join first, then grid the result
+  with `GriddedSection`.
 - **Tracers:** `extract_tracer` averages the cells that really are on either side of each
   face, across periodic boundaries, folds and tile seams, and takes the one cell of a
   face on a wall. A tracer value of exactly zero is no longer turned into NaN.
