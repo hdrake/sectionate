@@ -356,7 +356,9 @@ def convergent_transport(
         If True, positive transport is into that inside; if False, out of it.
         If a (lon, lat) point, inside is instead the side containing that point, e.g.
         `positive_in=(0, 90)` to count transport into the Arctic as positive.
-        If a boolean xr.DataArray cell mask, inside is where the mask is True.
+        If a boolean xr.DataArray cell mask, inside is where the mask is True. The mask must be
+        True on one side of every face of the section and False on the other; otherwise a
+        ValueError is raised (see `is_mask_inside`).
         For *open* sections (that do not end on the corner they started from) there is no enclosing
         polygon, so "inwards"/"outwards" is undefined. In that case the sign instead follows the
         left-of-transect convention: `positive_in=True` makes positive transport point to the LEFT
@@ -754,14 +756,23 @@ def _area_on_left(lons, lats):
     return total if total > 0. else total + 4. * np.pi
 
 
-def is_mask_inside(mask, grid, sect, idx=0):
+def is_mask_inside(mask, grid, sect):
     """
-    Find the `(i,j)` indices of the `grid` tracer-cell point "inside" of the velocity face at index `idx`,
-    and evaluate the value of the `mask` there.
+    Decide from a tracer-cell `mask` which side of the section is "inside".
+
+    Every velocity face of the section separates two tracer cells: one on the side the stored
+    velocity's positive direction points to, and one on the other. A mask describes the region
+    the section encloses only if it takes the same value on the first side of every face and the
+    opposite value on the second. That common value is returned.
+
+    A cell is read only where it lies in the face's own tile (wrapping a periodic single-tile
+    axis): across a tile seam, a fold or the edge of a bounded grid only the cell on the face's
+    own side is checked.
 
     PARAMETERS:
     -----------
-    mask : xr.DataArray
+    mask : xr.DataArray, np.ndarray or dask.array.Array of bool
+        On the grid's tracer cells. A bare array must be ordered ([face,] Y, X).
     grid : xgcm.Grid
     sect : xr.Dataset
         The section's velocity faces, as built in `convergent_transport` (variables "var",
@@ -770,67 +781,78 @@ def is_mask_inside(mask, grid, sect, idx=0):
     RETURNS:
     --------
     positive_in : bool
+
+    RAISES:
+    -------
+    ValueError
+        If the mask does not take one value on every face's first side and the other value on
+        every face's second side.
     """
     offset = corner_offset(grid)
     coords = coord_dict(grid)
     facedim = get_facedim(grid)
-    fsel = {facedim: int(sect["face"][idx])} if (facedim is not None and "face" in sect) else {}
-    # Pick the neighbouring tracer cell on the side the stored velocity's positive direction
-    # points to, using `Lsign` (+1 if that direction is left of travel). It is read in the frame
-    # the velocity is stored in, so it is right on 'left' (MITgcm/ECCO) grids and across rotated
-    # multi-tile seams too.
-    if sect["var"][idx]=="U":
-        i = (
-            sect["i"][idx]
-            - (1 if sect["Lsign"][idx].values==-1. else 0)
-            + offset
+    xc, yc = coords["X"]["center"], coords["Y"]["center"]
+    nx, ny = grid._ds[xc].size, grid._ds[yc].size
+    dims = (facedim, yc, xc) if facedim is not None else (yc, xc)
+    if isinstance(mask, xr.DataArray):
+        mask = mask.transpose(*dims)
+    mask = np.asarray(mask).astype(bool)
+    shape = tuple(grid._ds[d].size for d in dims)
+    if mask.shape != shape:
+        raise ValueError(
+            f"`positive_in` mask has shape {mask.shape}; expected {shape} on the tracer cells {dims}."
         )
-        j = sect["j"][idx]
-        if 0<=i<=grid._ds[coords["X"]["center"]].size-1:
-            positive_in = mask.isel({
-                coords["X"]["center"]: i,
-                coords["Y"]["center"]: j,
-                **fsel
-            }).values
-        elif i==-1:
-            positive_in = not(mask.isel({
-                coords["X"]["center"]: i+1,
-                coords["Y"]["center"]: j,
-                **fsel
-            })).values
-        elif i==grid._ds[coords["X"]["center"]].size:
-            positive_in = not(mask.isel({
-                coords["X"]["center"]: i-1,
-                coords["Y"]["center"]: j,
-                **fsel
-            })).values
-    elif sect["var"][idx]=="V":
-        i = sect["i"][idx]
-        j = (
-            sect["j"][idx]
-            - (1 if sect["Lsign"][idx].values==-1. else 0)
-            + offset
-        )
-        if 0<=j<=grid._ds[coords["Y"]["center"]].size-1:
-            positive_in = mask.isel({
-                coords["X"]["center"]: i,
-                coords["Y"]["center"]: j,
-                **fsel
-            }).values
-        elif j==-1:
-            positive_in = not(mask.isel({
-                coords["X"]["center"]: i,
-                coords["Y"]["center"]: j+1,
-                **fsel
-            })).values
-        elif j==grid._ds[coords["Y"]["center"]].size:
-            positive_in = not(mask.isel({
-                coords["X"]["center"]: i,
-                coords["Y"]["center"]: j-1,
-                **fsel
-            })).values
-    return positive_in
+    if facedim is None:
+        mask = mask[None]
+        face = np.zeros(sect["i"].size, dtype=int)
+    else:
+        face = np.asarray(sect["face"]).astype(int)
 
+    var = np.asarray(sect["var"])
+    i = np.asarray(sect["i"]).astype(int)
+    j = np.asarray(sect["j"]).astype(int)
+    lsign = np.asarray(sect["Lsign"])
+    is_u = var == "U"
+    # Index, along the face's own axis, of the cell on the side the velocity's positive direction
+    # points to, and of the other cell.
+    k = np.where(is_u, i, j) + offset
+    k_in = k - (lsign == -1)
+    k_out = k - (lsign == 1)
+    single_tile = facedim is None
+    x_periodic = single_tile and grid.axes["X"].padding == "periodic"
+    y_periodic = single_tile and grid.axes["Y"].padding == "periodic"
+
+    def values(kk):
+        n = np.where(is_u, nx, ny)
+        periodic = np.where(is_u, x_periodic, y_periodic)
+        kk = np.where(periodic, np.mod(kk, n), kk)
+        valid = (0 <= kk) & (kk < n)
+        kk = np.where(valid, kk, 0)
+        # The index across the face's own axis names a cell directly; it can name the repeated
+        # periodic column of a symmetric grid, which is the first column.
+        ii = np.where(is_u, kk, np.mod(i, nx) if x_periodic else i)
+        jj = np.where(is_u, np.mod(j, ny) if y_periodic else j, kk)
+        valid &= (0 <= ii) & (ii < nx) & (0 <= jj) & (jj < ny)
+        ii, jj = np.where(valid, ii, 0), np.where(valid, jj, 0)
+        return mask[face, jj, ii], valid
+
+    m_in, valid_in = values(k_in)
+    m_out, valid_out = values(k_out)
+    if not (valid_in.any() or valid_out.any()):
+        raise ValueError(
+            "The section has no face with a tracer cell on either side to read the mask at."
+        )
+    # The value the mask should take on the side each velocity points to, read off each face.
+    votes = np.concatenate([m_in[valid_in], ~m_out[valid_out]])
+    positive_in = bool(votes[0])
+    n_bad = int((votes != positive_in).sum())
+    if n_bad:
+        raise ValueError(
+            f"The `positive_in` mask does not match the section: on {n_bad} of {votes.size} face "
+            f"sides it is not {positive_in} inside and {not positive_in} outside, as it is next to "
+            "the first face. Pass the mask of the region the section encloses, or a bool."
+        )
+    return positive_in
 
 def wrap_idx(idx, grid, axis):
     coords = coord_dict(grid)

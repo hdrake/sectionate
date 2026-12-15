@@ -16,7 +16,8 @@ import numpy as np
 
 # Walk determinism tolerance. Curve-deviation differences within this absolute tolerance
 # (radians, for both curve types) are treated as tied and broken deterministically by
-# index, so the path is independent of platform and of travel direction.
+# index, so the path is independent of platform. (Independence of travel direction comes
+# from always walking from the lower-numbered end; see `infer_grid_path`.)
 WALK_DEVIATION_ATOL = 1.e-9
 
 
@@ -59,7 +60,14 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     2. admit those that get strictly closer to the end point;
     3. among the admitted, step to the one lying closest to the requested curve,
        breaking near-ties deterministically so the path does not depend on the
-       platform or on which end you start from.
+       platform.
+
+    A greedy walk on its own is not symmetric: walking from either end makes its own
+    choices, and the two routes can differ. So the walk always runs from the end with
+    the lower node number, and the route is reversed when the segment was asked for the
+    other way. The route between two corners is then one route, whichever end it
+    starts from -- two regions sharing a boundary segment, traced in opposite
+    senses, share its velocity faces exactly.
 
     Corners that are distinct but coincident are handled as a group (see
     `CornerTopology.plateau_labels`): the walk decides where to *leave* such a group
@@ -81,6 +89,9 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
     list of int
         Corner nodes from `node1` to `node2` inclusive, each adjacent to the next.
     """
+    if int(node2) < int(node1):
+        return infer_grid_path(node2, node1, topology, curve=curve)[::-1]
+
     from .section import distance_on_unit_sphere, spherical_angle
 
     lon, lat, known = topology.node_lon, topology.node_lat, topology.node_position_known
@@ -97,8 +108,7 @@ def infer_grid_path(node1, node2, topology, curve="great circle"):
 
     # `progress` says whether a candidate gets us nearer the
     # end point, `deviation` how far it strays from the requested curve. Both are
-    # symmetric in the two end points, so the path does not depend on travel
-    # direction, and both are in radians so one tie tolerance suits either curve.
+    # in radians, so one tie tolerance suits either curve.
     if curve == "great circle":
         def progress(n):
             return distance_on_unit_sphere(lon[n], lat[n], lon2, lat2)

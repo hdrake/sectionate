@@ -116,9 +116,27 @@ def test_corner_pivot_fold_pairs_its_seam_row_about_two_fixed_points(nx):
     assert ct.n_nodes == (ny + 1) * nx - n_pairs
     seam = ct.node_id[0, ct.nqy - 1, :nx]
     assert len(np.unique(seam)) == nx // 2 + 1
-    # the two fixed points really are fixed
-    assert seam[0] == ct.node_id[0, ct.nqy - 1, 0]
-    assert len(np.unique([seam[i] for i in (0, nx // 2)])) == 2
+    # I and nx - I are one corner ...
+    I = np.arange(1, nx)
+    assert (seam[I] == seam[nx - I]).all()
+    # ... and the two fixed points, I = 0 and nx/2, are each stored exactly once
+    # along the row, while every other corner of it is stored twice
+    for fixed in (0, nx // 2):
+        assert (seam == seam[fixed]).sum() == 1
+    assert sorted(np.unique(seam, return_counts=True)[1].tolist()) == [1, 1] + [2] * n_pairs
+
+
+@pytest.mark.parametrize("pivot", ["corner", "v", "center", "u"])
+@pytest.mark.parametrize("nx", [3, 5, 7])
+def test_bipolar_fold_of_odd_width_raises(nx, pivot):
+    """
+    A bipolar fold mirrors each column about two poles half a circle apart, which
+    needs an even number of cells along the seam. With an odd number, half of the
+    mirror falls between two columns, so there is no fold to declare -- and quietly
+    building one would glue corners that are not the same point.
+    """
+    with pytest.raises(ValueError, match="even number of cells"):
+        CornerTopology(_single_tile_grid(nx, 4, "periodic", {"fold": pivot}))
 
 
 def test_fold_identity_ignores_the_corner_coordinates():
@@ -395,11 +413,79 @@ def test_topology_build_scales_to_production_resolution():
     assert t_big / max(t_small, 1e-3) < 60.0
 
 
+def _outer_corner_lonlat(grid):
+    """Corner longitude and latitude on the 'outer' lattice of a single-tile grid that
+    is periodic in X. A 'right' grid stores neither the first corner row nor the first
+    corner column; the column is the periodic copy of the last one, and the row is left
+    as NaN (a fold is at the other end)."""
+    lon, lat = grid._ds.geolon_c.values, grid._ds.geolat_c.values
+    if "right" in grid.axes["X"].coords:
+        lon = np.concatenate([lon[:, -1:], lon], axis=1)
+        lat = np.concatenate([lat[:, -1:], lat], axis=1)
+        lon = np.concatenate([np.full_like(lon[:1], np.nan), lon], axis=0)
+        lat = np.concatenate([np.full_like(lat[:1], np.nan), lat], axis=0)
+    return lon, lat
+
+
+def _unit_vector(lon, lat):
+    lon, lat = np.deg2rad(lon), np.deg2rad(lat)
+    return np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)], -1)
+
+
+# Where each fixture's poles sit, read off how it was built: along the seam, on a
+# corner column ("edge") or a cell centre ("center"); across it, on the top corner
+# row (which is then glued to itself) or on the top row of cell centres (the top
+# corner row is then glued to the row below it).
+_FOLD_FIXTURES = {
+    "F symmetric": ("edge", 0),
+    "F non-symmetric": ("edge", 0),
+    "V-pivot": ("center", 0),
+    "T symmetric": ("center", 1),
+    "T non-symmetric": ("center", 1),
+    "U-pivot": ("edge", 1),
+}
+
+
+@pytest.mark.parametrize("name", list(_FOLD_FIXTURES))
+def test_fold_mirror_glues_corners_that_coincide_on_the_sphere(name):
+    """
+    `fold_mirror` names, for each corner of the top row, the corner across the fold
+    that is the same point. On a bipolar cap built from bipolar coordinates that is a
+    statement about the sphere: the two stored positions coincide. With the pole on
+    the wrong kind of point along the seam, they do not.
+    """
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_section_fold import BIPOLAR_GRIDS
+    from sectionate.topology import fold_mirror
+
+    grid = BIPOLAR_GRIDS[name]()
+    kind, rows_below = _FOLD_FIXTURES[name]
+    lon, lat = _outer_corner_lonlat(grid)
+    top = lon.shape[0] - 1
+    K = np.arange(lon.shape[1])
+
+    def gap_m(pivot_on_seam):
+        M = fold_mirror(K, K.size, pivot_on_seam)
+        a = _unit_vector(lon[top, K], lat[top, K])
+        b = _unit_vector(lon[top - rows_below, M], lat[top - rows_below, M])
+        return np.linalg.norm(a - b, axis=-1) * 6.371e6
+
+    assert gap_m(kind).max() < 1.0
+    other = {"edge": "center", "center": "edge"}[kind]
+    assert gap_m(other).max() > 1.0e4
+    # and the topology glues exactly those corners
+    ct = CornerTopology(grid)
+    M = fold_mirror(K, K.size, kind)
+    np.testing.assert_array_equal(ct.node_id[0, top, K], ct.node_id[0, top - rows_below, M])
+
+
 @pytest.mark.parametrize("pivot", ["corner", "F", "u", "center", "T", "v",
                                    {"X": "outer", "Y": "center"}, {"X": "center"}, {"Y": "outer"}])
-@pytest.mark.parametrize("seam_len", [5, 8, 91])
+@pytest.mark.parametrize("seam_len", [5, 9, 91])
 def test_fold_mirror_matches_xgcm(pivot, seam_len):
-    """sectionate's fold mirror is the one xgcm pads halos with, so a fold means the same thing in both.
+    """A secondary check, behind the geometric one above: sectionate's fold mirror is
+    the one xgcm pads halos with, so a fold means the same thing in both. A seam of
+    `seam_len` corners spans `seam_len - 1` cells, an even number as a fold needs.
     (This test is the only place sectionate imports xgcm's private fold helpers.)"""
     from xgcm.padding import _resolve_pivot, _seam_partner_indices
     from sectionate.topology import fold_mirror, _pivot_kind_on_seam
