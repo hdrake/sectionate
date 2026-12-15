@@ -1,14 +1,9 @@
 import numpy as np
 import xarray as xr
-from .transports import (
-    uvindices_from_qindices
-)
 
-from .gridutils import (
-    corner_offset,
-    coord_dict,
-    get_facedim
-)
+from .transports import uvindices_from_qindices
+from .gridutils import coord_dict, get_facedim
+
 
 def extract_tracer(
     name,
@@ -19,64 +14,61 @@ def extract_tracer(
     sect_coord="sect"
     ):
     """
-    Extract tracer data on cell thickness grid along the grid path
-    of (i_c, j_c) for plotting.
+    Extract tracer data along the section through the corners (i_c, j_c[, f_c]), at
+    its velocity faces, for plotting.
+
+    The value at each face is the mean of the two tracer cells the face separates,
+    or of the one that is not NaN (e.g. next to land). Which cells those are is read
+    from the grid's corner topology, so a face on a periodic boundary, a tripolar
+    fold or a tile seam averages the cells that really are on either side of it, and
+    a face on a wall takes the one cell it has.
 
     PARAMETERS:
     -----------
-    name:
-        name of variable in `grid._ds`
+    name: str
+        name of the tracer variable in `grid._ds`, at cell centers
     grid: xgcm.Grid
         grid describing model and containing data
-    i_c: int
-        vorticity point indices along 'X' dimension 
-    j_c: int
+    i_c: array of int
+        vorticity point indices along 'X' dimension
+    j_c: array of int
         vorticity point indices along 'Y' dimension
+    f_c: array of int, optional
+        tile (face) index of each corner; required on a multi-tile grid. Pass what
+        `grid_section` returned.
     sect_coord: str
         Name of the dimension describing along-section data in the output. Default: 'sect'.
 
     RETURNS:
     --------
-
-    xarray.DataArray with data interpolated to the U and V points along the section.
+    xarray.DataArray with the tracer at the velocity faces along the section.
     """
-    
-    da=grid._ds[name]
+    from .topology import corner_topology
+
+    da = grid._ds[name]
     coords = coord_dict(grid)
-    offset = corner_offset(grid)
-
-    # get indices of UV points from broken line
+    topology = corner_topology(grid)
     uvindices = uvindices_from_qindices(grid, i_c, j_c, f_c=f_c)
+    nodes = topology.nodes_at(i_c, j_c, f_c)
 
-    section = xr.Dataset()
-    section["i"] = xr.DataArray(uvindices["i"], dims=sect_coord)
-    section["j"] = xr.DataArray(uvindices["j"], dims=sect_coord)
-    section["Umask"] = xr.DataArray(uvindices["var"]=="U", dims=sect_coord)
-    section["Vmask"] = xr.DataArray(uvindices["var"]=="V", dims=sect_coord)
+    # The cells on either side of each face; a wall face repeats its one cell.
+    sides = []
+    for k in uvindices["q"]:
+        cells = topology.edge_cells(int(nodes[k]), int(nodes[k + 1]))
+        sides.append((cells[0], cells[-1]))
+    sides = np.array(sides, dtype=np.int64).reshape(-1, 2, 3)
 
-    # On a multi-tile grid the velocity face varies per section point; select it pointwise.
-    facedim = get_facedim(grid) if f_c is not None else None
-    fsel = {facedim: xr.DataArray(uvindices["face"], dims=sect_coord)} if facedim is not None else {}
+    facedim = get_facedim(grid)
+    def side(n):
+        sel = {
+            coords["Y"]["center"]: xr.DataArray(sides[:, n, 1], dims=sect_coord),
+            coords["X"]["center"]: xr.DataArray(sides[:, n, 2], dims=sect_coord),
+        }
+        if facedim is not None:
+            sel[facedim] = xr.DataArray(sides[:, n, 0], dims=sect_coord)
+        return da.isel(sel)
 
-    increment = 1 - offset
-    usel_left  = {coords["X"]["center"]: np.mod(section["i"]-increment  , da[coords["X"]["center"]].size),
-                  coords["Y"]["center"]: np.mod(section["j"]            , da[coords["Y"]["center"]].size), **fsel}
-    usel_right = {coords["X"]["center"]: np.mod(section["i"]-increment+1, da[coords["X"]["center"]].size),
-                  coords["Y"]["center"]: np.mod(section["j"]            , da[coords["Y"]["center"]].size), **fsel}
-
-    vsel_left  = {coords["X"]["center"]: np.mod(section["i"]            , da[coords["X"]["center"]].size),
-                  coords["Y"]["center"]: np.mod(section["j"]-increment  , da[coords["Y"]["center"]].size), **fsel}
-    vsel_right = {coords["X"]["center"]: np.mod(section["i"]            , da[coords["X"]["center"]].size),
-                  coords["Y"]["center"]: np.mod(section["j"]-increment+1, da[coords["Y"]["center"]].size), **fsel}
-
-    tracer = sum([
-        xr.where(~np.isnan(da.isel(usel_right)), 0.5*da.isel(usel_left),  da.isel(usel_left) ).fillna(0.) * section["Umask"],
-        xr.where(~np.isnan(da.isel(usel_left )), 0.5*da.isel(usel_right), da.isel(usel_right)).fillna(0.) * section["Umask"],
-        xr.where(~np.isnan(da.isel(vsel_right)), 0.5*da.isel(vsel_left),  da.isel(vsel_left) ).fillna(0.) * section["Vmask"],
-        xr.where(~np.isnan(da.isel(vsel_left )), 0.5*da.isel(vsel_right), da.isel(vsel_right)).fillna(0.) * section["Vmask"],
-    ])
-    tracer = tracer.where(tracer!=0., np.nan)
+    tracer = xr.concat([side(0), side(1)], dim="_side").mean("_side", skipna=True)
     tracer.name = da.name
     tracer.attrs = da.attrs
-
     return tracer

@@ -427,3 +427,23 @@ def test_a_point_on_the_section_or_an_open_section_cannot_say_which_side_is_insi
     i_c, j_c, f_c, _, _ = grid_section(grid, [0., 100.], [20., 20.], curve="latitude circle")
     with pytest.raises(ValueError, match="section is open"):
         convergent_transport(grid, i_c, j_c, f_c=f_c, utr="utest", vtr="vtest", positive_in=(0., 90.))
+
+
+def test_tracer_on_the_fold_row_averages_the_cell_across_the_fold():
+    """A face on the fold row lies between a top-row cell and its mirror across the fold
+    (as on master since v0.3.5), not the cell at the opposite edge of the grid."""
+    from sectionate.tracers import extract_tracer
+    nxh, ny = 16, 6
+    grid = _pinched_fold_grid(nxh, ny)
+    values = np.random.default_rng(3).standard_normal((ny - 1, nxh))
+    grid._ds["tracer"] = (("yh", "xh"), values)
+    top = ny - 1
+    i_c = np.arange(2, 7)
+    j_c = np.full_like(i_c, top)
+    uv = uvindices_from_qindices(grid, i_c, j_c)
+    assert np.all(uv["var"] == "V")
+    i = uv["i"]
+    np.testing.assert_allclose(
+        extract_tracer("tracer", grid, i_c, j_c).values,
+        0.5 * (values[-1, i] + values[-1, nxh - 1 - i]),
+    )

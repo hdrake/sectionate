@@ -765,6 +765,15 @@ class CornerTopology:
         self._handed = handed
         return handed
 
+    def edge_cells(self, node_a, node_b):
+        """
+        The tracer cells on either side of the edge from `node_a` to `node_b`, as
+        native `(face, j, i)` indices: two for an interior edge, including one that
+        runs along a periodic boundary, a fold or a tile seam, and one for an edge
+        on a wall.
+        """
+        return sorted(set(self._cells_around(node_a)) & set(self._cells_around(node_b)))
+
     def _cells_of_edge(self, node_a, node_b):
         """The (up to two) tracer cells an edge separates, as global ids."""
         shared = set(self._cells_around(node_a)) & set(self._cells_around(node_b))
