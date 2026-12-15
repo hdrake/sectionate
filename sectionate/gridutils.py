@@ -1,3 +1,92 @@
+import itertools
+import numpy as np
+import xarray as xr
+from xgcm.padding import pad as _module_pad
+
+def get_facedim(grid):
+    """
+    Return the name of the `grid`'s face/tile dimension if it has `face_connections`
+    metadata (multi-tile grids such as the lat-lon-cap or cubed-sphere), else None.
+
+    Parameters
+    ----------
+    grid: xgcm.Grid
+
+    Returns
+    -------
+    str or None
+    """
+    return getattr(grid, "_facedim", None)
+
+def _pad_axes(grid, dims):
+    """
+    Names of the `grid` axes that `dims` spans.
+
+    `xgcm.padding.pad` iterates the whole `padding_width` mapping it is given and
+    looks each axis' position up in the array being padded, so an axis the array
+    has no dimension for is an error rather than a no-op. The arrays padded in
+    this module are the horizontal corner/center index arrays built a few lines
+    above each call, so passing `grid.axes` wholesale makes them fail on any grid
+    that registers a vertical axis -- which every real model grid does. Deriving
+    the list from the array's own dims keeps padding independent of whatever
+    *other* axes the grid happens to carry.
+
+    Parameters
+    ----------
+    grid: xgcm.Grid
+    dims: iterable of str
+        Dimension names of the array about to be padded.
+
+    Returns
+    -------
+    list of str
+    """
+    dims = set(dims)
+    return [
+        name for name, axis in grid.axes.items()
+        if dims & set(axis.coords.values())
+    ]
+
+def corner_position(grid):
+    """
+    Return the C-grid vorticity ("corner") position shared by the X and Y axes:
+    "outer", "right", or "left".
+
+    Parameters
+    ----------
+    grid: xgcm.Grid
+
+    Returns
+    -------
+    str
+        One of "outer", "right", "left".
+    """
+    for pos in ("outer", "right", "left"):
+        if (pos in grid.axes["X"].coords) and (pos in grid.axes["Y"].coords):
+            return pos
+    raise ValueError(
+        "Only C-grids with vorticity coordinates at a shared 'outer', 'right', or "
+        "'left' position on both the X and Y axes are supported."
+    )
+
+def corner_offset(grid):
+    """
+    Integer index shift from a vorticity ("corner") point to its staggered velocity
+    point, by corner position (see `corner_position`). 'outer' grids are the baseline
+    (0); 'right' grids shift by +1; 'left' grids index like 'outer' (0), differing
+    only in array length and in which boundary row/column is absent.
+
+    Parameters
+    ----------
+    grid: xgcm.Grid
+
+    Returns
+    -------
+    int
+        0 for 'outer'/'left', 1 for 'right'.
+    """
+    return {"outer": 0, "right": 1, "left": 0}[corner_position(grid)]
+
 def get_geo_corners(grid):
     """
     Find longitude and latitude coordinates from grid dataset, assuming the coordinate
@@ -13,16 +102,8 @@ def get_geo_corners(grid):
     dict
         Dictionary containing names of longitude and latitude coordinates.
     """
-    dims = {}
-    for axis in ["X", "Y"]:
-        if "outer" in grid.axes[axis].coords:
-            dims[axis] = grid.axes[axis].coords["outer"]
-        elif "right" in grid.axes[axis].coords:
-            dims[axis] = grid.axes[axis].coords["right"]
-        else:
-            raise ValueError("Only 'symmetric' and 'non-symmetric' grids\
-            are currently supported. They require C-grid topology, i.e. with\
-            vorticity coordinates at 'outer' and 'right' positions, respectively.")
+    pos = corner_position(grid)
+    dims = {axis: grid.axes[axis].coords[pos] for axis in ["X", "Y"]}
 
     coords = grid._ds.coords
 
@@ -40,7 +121,7 @@ def get_geo_corners(grid):
     if any([len(v) == 0 for (k,v) in geo_coord_dict.items()]):
         raise ValueError("""grid._ds must contain two-dimensional ("X", "Y") coordinates including the strings "lon" and "lat", consistent with grid.coords.""")
     return {k:v[0] for (k,v) in geo_coord_dict.items()}
-    
+
 def coord_dict(grid):
     """
     Find names of "X" and "Y" dimension variables from grid dataset.
@@ -53,14 +134,11 @@ def coord_dict(grid):
     Returns
     -------
     dict
-        Dictionary containing names of "X" and "Y" dimension variables, at both cell 'center' position
-        and either 'outer' or 'right' position. ('left' position not yet supported.)
+        Dictionary containing names of "X" and "Y" dimension variables, at both cell 'center'
+        position and the corner position ('outer', 'right', or 'left'; see `corner_position`).
     """
-    if check_symmetric(grid):
-        corner_pos = "outer"
-    else:
-        corner_pos = "right"
-        
+    corner_pos = corner_position(grid)
+
     return {
         "X": {
             "center": grid.axes["X"].coords["center"],
@@ -70,30 +148,22 @@ def coord_dict(grid):
             "corner": grid.axes["Y"].coords[corner_pos]},
     }
     
-def check_symmetric(grid):
+def check_outer(grid):
     """
-    Check whether the horizontal ocean model grid is symmetric or not, according to MOM6 conventions.
-    Symmetric C-grids have tracers on (M,N) 'center' positions and vorticity on (M+1, N+1) 'outer' positions.
-    Non-symmetric C-grids instead have vorticity on (M,N) 'right' positions.
+    Check whether the grid's shared vorticity ("corner") position is 'outer'.
+    'outer' C-grids have tracers on (M,N) 'center' positions and vorticity on
+    (M+1, N+1) 'outer' positions. 'right' and 'left' grids have vorticity on (M,N)
+    positions; both return False here. See `corner_position` for the general case.
 
     Parameters
     ----------
     grid: xgcm.Grid
         Contains information about ocean model grid discretization, e.g. coordinates and metrics.
-        
+
     Returns
     -------
-    symmetric : bool
-        True if symmetric; False if non-symmetric.
-        
+    bool
+        True if the corner position is 'outer'; False otherwise ('right' or 'left').
     """
-    pos_dict = {
-        p : ((p in grid.axes["X"].coords) and (p in grid.axes["Y"].coords))
-        for p in ["outer", "right"]
-    }
-    if pos_dict["outer"]:
-        return True
-    elif pos_dict["right"]:
-        return False
-    else:
-        raise ValueError("Horizontal grid axes ('X', 'Y') must be either both symmetric or both non-symmetric (by MOM6 conventions).")
+    return corner_position(grid) == "outer"
+
