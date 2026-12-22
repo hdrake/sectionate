@@ -25,8 +25,12 @@ version = ".".join(release.split(".")[:2])
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
 
 extensions = [
-    "nbsphinx"
+    "nbsphinx",
+    "myst_parser",  # renders the hand-written .md pages; nbsphinx keeps .ipynb
 ]
+
+# $...$ and $$...$$ maths on the hand-written .md pages (the algorithm page's appendix).
+myst_enable_extensions = ["dollarmath"]
 
 templates_path = ['_templates']
 exclude_patterns = []
