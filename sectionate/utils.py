@@ -2,6 +2,7 @@ import json
 import os
 
 from sectionate import Section, GriddedSection
+from sectionate.section import lonlat_from_coords
 
 def load_sections_from_catalog(filename):
     """
@@ -133,12 +134,23 @@ def save_gridded_section(filepath, gridded_section):
     -------
     None
     """
+    lons, lats = lonlat_from_coords(gridded_section.coords)
     data = {
         "name": gridded_section.name,
+        "curve": gridded_section.curve,
+        # The waypoints the section was asked to follow, and the corners it was traced on.
+        "lons": [float(x) for x in lons],
+        "lats": [float(x) for x in lats],
         "lons_c": [float(x) for x in gridded_section.lons_c],
         "lats_c": [float(x) for x in gridded_section.lats_c],
         "i_c": [int(x) for x in gridded_section.i_c],
-        "j_c": [int(x) for x in gridded_section.j_c]
+        "j_c": [int(x) for x in gridded_section.j_c],
+        # The face each corner belongs to. A single-tile grid is one face, so this is
+        # zeros rather than absent -- what is written does not depend on the shape of
+        # the grid. Node ids are deliberately *not* written: they are an artefact of
+        # how the topology was built, so a stored one could disagree with the grid it
+        # is loaded against. They are re-derived on load instead.
+        "f_c": [int(x) for x in gridded_section.f_c],
     }
     with open(filepath, "w") as f:
         json.dump(data, f, indent=2)
@@ -163,11 +175,23 @@ def load_gridded_section(filepath, grid):
         data = json.load(f)
 
     name = data["name"]
-    coords = (data["lons_c"], data["lats_c"])
-    section = Section(name,coords)
+    # Files saved before the waypoints were written have only the corners; those stand in.
+    coords = (data.get("lons", data["lons_c"]), data.get("lats", data["lats_c"]))
+    section = Section(name, coords, curve=data.get("curve", "great circle"))
     return GriddedSection(
         section,
         grid,
         i_c=data["i_c"],
         j_c=data["j_c"],
+        f_c=_saved_tile_index(data, filepath),
     )
+
+
+def _saved_tile_index(data, path):
+    """The saved section's tile index `f_c`, or a clear error for a file saved before sectionate 0.4."""
+    if "f_c" not in data:
+        raise ValueError(
+            f"{path} was saved by sectionate < 0.4, which did not record each point's tile index "
+            "`f_c`. Trace the section again with `grid_section` and save it with this version."
+        )
+    return data["f_c"]
