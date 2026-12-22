@@ -48,6 +48,11 @@ jobs:
       - name: Set up conda environment
         run: |
           mamba env update -f ci/environment.yml
+          # The topology-driven multi-tile section/transport and bipolar north-fold
+          # tests need xgcm >= 0.10.2: 0.10.1 introduced the fold boundary
+          # (padding={"Y": {"fold": ...}}, formerly xgcm#711), and 0.10.2 reflects the
+          # fold halo about the pole (xgcm#801) and adds the fold's "pole" option
+          # (xgcm#803). It is a plain PyPI dependency, pulled in by `pip install -e .`.
           python -m pip install -e .
       - name: Conda list information
         run: |
