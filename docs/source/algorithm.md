@@ -115,9 +115,14 @@ directions to the start and to the candidate, plus its twin measured at the star
 the two shaded wedges in the animation, and the panel spells out their sum. `deviation` is zero
 exactly on the arc between the endpoints and grows as a candidate strays to either side.
 
-The symmetry is not decoration. Because the measure treats the two endpoints identically, the
-traced path does not depend on which end you start from — listing a section's waypoints
-backwards gives the same corners in reverse, a property the test suite pins down directly.
+The symmetry helps, but on its own it does not make the path independent of which end you
+start from: the walk is greedy, so walking a segment from its other end can still choose a
+different route. So `infer_grid_path` always walks each segment from the end whose corner
+has the lower node number, and reverses the result when the section runs the other way.
+Listing a section's waypoints backwards therefore gives the same corners in reverse, which
+matters when two regions share a boundary. The test suite pins this down directly. (The
+animation shows each segment walked in the direction it is listed; for this section that
+gives the same corners, which the script that draws it asserts.)
 
 Two details finish the rule:
 

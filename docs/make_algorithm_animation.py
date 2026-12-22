@@ -204,8 +204,12 @@ def replay_walk(topology, lons, lats):
     """Replay the walk, recording per-step decision state for drawing.
 
     Mirrors the loop in ``sectionate.walk.infer_grid_path`` (``curve="great
-    circle"``). Returns ``(segments, path)`` where ``path`` is the stitched list of
-    ``(j, i)`` corners, matching ``grid_section``.
+    circle"``), except that it walks every segment in the direction it is listed:
+    the real walk starts from the end with the lower node number and reverses its
+    result, so that the route does not depend on direction. For the section drawn
+    here both give the same corners, which ``main`` asserts against
+    ``grid_section``. Returns ``(segments, path)`` where ``path`` is the stitched
+    list of ``(j, i)`` corners.
     """
     nlon, nlat = topology.node_lon, topology.node_lat
     segments, nodes_all = [], []

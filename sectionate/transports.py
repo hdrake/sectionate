@@ -13,8 +13,9 @@ def uvindices_from_qindices(grid, i_c, j_c, f_c=None):
     """
     Find the `grid` indices of the velocity points defined by the consecutive indices of
     N vorticity points -- at most N-1 of them, one per step between distinct corners (a seam
-    crossing written with both spellings of one corner gives none; see "q") -- automatically reading the vorticity corner position from `grid`
-    metadata ('outer', 'right', or 'left'; see `gridutils.corner_offset`).
+    crossing written with both spellings of one corner gives none; see "q") --
+    automatically reading the vorticity corner position from `grid` metadata ('outer',
+    'right', or 'left'; see `gridutils.corner_offset`).
 
     PARAMETERS:
     -----------

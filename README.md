@@ -50,16 +50,29 @@ changes:
   corner it started from, `positive_in=True` means positive transport to the left of the
   direction of travel, from the first waypoint to the last, and a `UserWarning` says so.
   Some open sections change sign relative to 0.3.
+- **`f_c` comes after `j_c`.** `convergent_transport`, `extract_tracer`,
+  `uvindices_from_qindices` and `uvcoords_from_qindices` take `f_c` as their argument
+  after `j_c`, so pass the arguments that follow it (`utr`, `vtr`, `sect_coord`, ...) by
+  keyword. A 0.3-style positional call raises a `TypeError` that says so.
 - **Removed functions:** `create_section`, `create_section_composite`,
-  `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx` and
-  `stereographic_projection`. Use `grid_section`, and `is_section_counterclockwise` for a
-  loop's orientation. `sectionate.infer_grid_path` is no longer exported: the walk is now
-  `sectionate.walk.infer_grid_path`, which takes corner nodes and a topology. In
-  `sectionate.gridutils`, `check_symmetric` is now `check_outer` (True only for
-  `"outer"` corners; see `corner_position`).
+  `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx`,
+  `stereographic_projection`, `check_topology`, `check_curve`,
+  `check_latitude_circle_direction` and `signed_longitude_difference`, and the constants
+  `TOPOLOGIES` and `TRIPOLAR_FOLD_ROWS`. Use `grid_section`, and
+  `is_section_counterclockwise` for a loop's orientation. `sectionate.infer_grid_path` is
+  no longer exported: the walk is now `sectionate.walk.infer_grid_path`, which takes
+  corner nodes and a topology. `check_symmetric` (formerly also exported at the top
+  level) is now `sectionate.gridutils.check_outer` (True only for `"outer"` corners; see
+  `corner_position`).
 - **Closed sections:** inside is the side of the loop that does not contain the North
   Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)`
   names a point inside instead.
+- **`is_mask_inside`** no longer takes `idx`: it checks the mask against every face of
+  the section and raises if they disagree.
+- **New modules.** `sectionate.topology` holds the corner topology
+  (`corner_topology(grid)`, and `declare_identifications` for seams that
+  `face_connections` cannot express, such as LLC90's southern fold), and
+  `sectionate.walk` the walk. Most users need neither directly.
 - **`join_sections`** takes waypoint `Section`s only; join first, then grid the result
   with `GriddedSection`.
 - **Tracers:** `extract_tracer` averages the cells that really are on either side of each

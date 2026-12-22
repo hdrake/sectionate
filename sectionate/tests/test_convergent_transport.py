@@ -342,6 +342,19 @@ def test_layer_and_interface_keywords_are_gone(kwarg):
         )
 
 
+def test_0_3_positional_call_gets_a_clear_error():
+    """0.4 put `f_c` after `j_c`, so a 0.3 call that passed `utr`/`vtr` (or
+    `extract_tracer`'s `sect_coord`) positionally now hands a string to `f_c`: it must
+    say what changed, not fail deep inside with an int-conversion error."""
+    from sectionate.transports import convergent_transport
+    from sectionate.tracers import extract_tracer
+    grid = initialize_minimal_vertical_grid("z_l", "z_i", register_z=True)
+    with pytest.raises(TypeError, match="pass the remaining arguments by keyword"):
+        convergent_transport(grid, MINIMAL_LOOP_I, MINIMAL_LOOP_J, "u", "v")
+    with pytest.raises(TypeError, match="pass the remaining arguments by keyword"):
+        extract_tracer("u", grid, MINIMAL_LOOP_I, MINIMAL_LOOP_J, "sect")
+
+
 # ---------------------------------------------------------------------------
 # Random fields on a global 5-degree grid, checked face by face against answers read
 # off the section's corner coordinates alone (`faces_by_geometry`), in every corner

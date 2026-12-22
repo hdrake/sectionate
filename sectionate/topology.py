@@ -946,6 +946,15 @@ class CornerTopology:
         face 0. On a multi-tile grid the same `(j, i)` exists on every tile, so
         guessing a face would silently read the wrong tile: it raises instead.
         """
+        if isinstance(f_c, str):
+            # sectionate 0.4 inserted `f_c` after `j_c`, so a 0.3-style positional call
+            # such as convergent_transport(grid, i_c, j_c, "umo", "vmo") lands here.
+            raise TypeError(
+                f"The tile index `f_c` was given the string {f_c!r}. Since sectionate 0.4, "
+                "`f_c` follows `j_c` in the argument list, so pass the remaining "
+                "arguments by keyword, e.g. convergent_transport(grid, i_c, j_c, f_c, "
+                "utr='umo', vtr='vmo')."
+            )
         i_c = np.asarray(i_c, dtype=np.int64)
         j_c = np.asarray(j_c, dtype=np.int64)
         if f_c is None:
