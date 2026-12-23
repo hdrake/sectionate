@@ -1,111 +1,83 @@
 import numpy as np
 import xarray as xr
-from .transports import (
-    uvindices_from_qindices
-)
 
-from .gridutils import (
-    check_symmetric,
-    coord_dict,
-    get_geo_corners
-)
-from .section import fold_partner_offset, check_topology, TRIPOLAR_FOLD_ROWS
+from .transports import uvindices_from_qindices
+from .gridutils import coord_dict, get_facedim
+
 
 def extract_tracer(
     name,
     grid,
     i_c,
     j_c,
+    f_c=None,
     sect_coord="sect",
-    topology="latlon"
+    **removed
     ):
     """
-    Extract tracer data on cell thickness grid along the grid path
-    of (i_c, j_c) for plotting.
+    Extract tracer data along the section through the corners (i_c, j_c[, f_c]), at
+    its velocity faces, for plotting.
+
+    The value at each face is the mean of the two tracer cells the face separates,
+    or of the one that is not NaN (e.g. next to land). Which cells those are is read
+    from the grid's corner topology, so a face on a periodic boundary, a tripolar
+    fold or a tile seam averages the cells that really are on either side of it, and
+    a face on a wall takes the one cell it has.
 
     PARAMETERS:
     -----------
-    name:
-        name of variable in `grid._ds`
+    name: str
+        name of the tracer variable in `grid._ds`, at cell centers
     grid: xgcm.Grid
         grid describing model and containing data
-    i_c: int
-        vorticity point indices along 'X' dimension 
-    j_c: int
+    i_c: array of int
+        vorticity point indices along 'X' dimension
+    j_c: array of int
         vorticity point indices along 'Y' dimension
+    f_c: array of int, optional
+        tile (face) index of each corner; required on a multi-tile grid. Pass what
+        `grid_section` returned.
     sect_coord: str
         Name of the dimension describing along-section data in the output. Default: 'sect'.
-    topology: str
-        Default: "latlon". Grid topology, as passed to `sectionate.grid_section` when the section was
-        created. For the tripolar topologies ("MOM-tripolar", "tripolar-Fpivot", "tripolar-Tpivot"), the
-        cell on the far side of a velocity point on the top row of vorticity points is the cell across the
-        tripolar fold.
-        An unknown topology raises a ValueError.
 
     RETURNS:
     --------
-
-    xarray.DataArray with data interpolated to the U and V points along the section: the mean of the
-    two tracer cells either side of each velocity point, or the value of the one cell there is if the
-    other is missing (NaN) or would lie beyond a non-periodic edge of the grid.
+    xarray.DataArray with the tracer at the velocity faces along the section.
     """
-    
-    check_topology(topology)
-    da=grid._ds[name]
+    from .topology import corner_topology
+
+    if "topology" in removed:
+        raise ValueError(
+            "extract_tracer no longer takes `topology`: since sectionate 0.4 it is read from "
+            "the xgcm.Grid itself (see `grid_section`)."
+        )
+    if removed:
+        raise TypeError(f"extract_tracer got unexpected keyword arguments {sorted(removed)}.")
+
+    da = grid._ds[name]
     coords = coord_dict(grid)
-    symmetric = check_symmetric(grid)
-    
-    # get indices of UV points from broken line
-    uvindices = uvindices_from_qindices(grid, i_c, j_c)
-        
-    section = xr.Dataset()
-    section["i"] = xr.DataArray(uvindices["i"], dims=sect_coord)
-    section["j"] = xr.DataArray(uvindices["j"], dims=sect_coord)
-    section["Umask"] = xr.DataArray(uvindices["var"]=="U", dims=sect_coord)
-    section["Vmask"] = xr.DataArray(uvindices["var"]=="V", dims=sect_coord)
+    topology = corner_topology(grid)
+    uvindices = uvindices_from_qindices(grid, i_c, j_c, f_c=f_c)
+    nodes = topology.nodes_at(i_c, j_c, f_c)
 
-    Xc, Yc = coords["X"]["center"], coords["Y"]["center"]
-    nx, ny = da[Xc].size, da[Yc].size
-    periodic = {axis: grid.axes[axis]._boundary == "periodic" for axis in ["X", "Y"]}
+    # The cells on either side of each face; a wall face repeats its one cell.
+    sides = []
+    for k in uvindices["q"]:
+        cells = topology.edge_cells(int(nodes[k]), int(nodes[k + 1]))
+        sides.append((cells[0], cells[-1]))
+    sides = np.array(sides, dtype=np.int64).reshape(-1, 2, 3)
 
-    fold_offset = None
-    if topology in TRIPOLAR_FOLD_ROWS:
-        # Top-row vorticity point (ny-1, i) is the same point as (ny-1-r, (s - i) % nx) across the fold. Vorticity points
-        # i and i+1 (symmetric) or i-1 and i (non-symmetric) bound tracer cell i, so the cell across
-        # the fold from top-row cell i is cell (s - 1 - i) % nx or (s + 1 - i) % nx, respectively.
-        # The cell just beyond the top row of cells is the same cell as the one r rows below the top row,
-        # where r is 0 when the fold runs along vorticity points and 1 when it runs along tracer points.
-        fold_rows = TRIPOLAR_FOLD_ROWS[topology]
-        geo_corners = get_geo_corners(grid)
-        gridlon, gridlat = geo_corners["X"].values, geo_corners["Y"].values
-        if symmetric and periodic["X"]:
-            gridlon, gridlat = gridlon[:, :-1], gridlat[:, :-1]
-        fold_offset = fold_partner_offset(gridlon, gridlat, topology=topology) + (-1 if symmetric else 1)
+    facedim = get_facedim(grid)
+    def side(n):
+        sel = {
+            coords["Y"]["center"]: xr.DataArray(sides[:, n, 1], dims=sect_coord),
+            coords["X"]["center"]: xr.DataArray(sides[:, n, 2], dims=sect_coord),
+        }
+        if facedim is not None:
+            sel[facedim] = xr.DataArray(sides[:, n, 0], dims=sect_coord)
+        return da.isel(sel)
 
-    def cell(i, j):
-        """Selector of the tracer cell (j, i), which may lie one cell beyond an edge of the grid."""
-        if fold_offset is not None:
-            across = j > ny-1
-            i = xr.where(across, fold_offset - i, i)
-            j = xr.where(across, ny-1 - fold_rows, j)
-        i = np.mod(i, nx) if periodic["X"] else np.clip(i, 0, nx-1)
-        j = np.mod(j, ny) if periodic["Y"] else np.clip(j, 0, ny-1)
-        return {Xc: i, Yc: j}
-
-    increment = 1 if symmetric else 0
-    usel_left  = cell(section["i"]-increment  , section["j"])
-    usel_right = cell(section["i"]-increment+1, section["j"])
-    vsel_left  = cell(section["i"], section["j"]-increment  )
-    vsel_right = cell(section["i"], section["j"]-increment+1)
-
-    tracer = sum([
-        xr.where(~np.isnan(da.isel(usel_right)), 0.5*da.isel(usel_left),  da.isel(usel_left) ).fillna(0.) * section["Umask"],
-        xr.where(~np.isnan(da.isel(usel_left )), 0.5*da.isel(usel_right), da.isel(usel_right)).fillna(0.) * section["Umask"],
-        xr.where(~np.isnan(da.isel(vsel_right)), 0.5*da.isel(vsel_left),  da.isel(vsel_left) ).fillna(0.) * section["Vmask"],
-        xr.where(~np.isnan(da.isel(vsel_left )), 0.5*da.isel(vsel_right), da.isel(vsel_right)).fillna(0.) * section["Vmask"],
-    ])
-    tracer = tracer.where(tracer!=0., np.nan)
+    tracer = xr.concat([side(0), side(1)], dim="_side").mean("_side", skipna=True)
     tracer.name = da.name
     tracer.attrs = da.attrs
-
     return tracer

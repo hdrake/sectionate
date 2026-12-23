@@ -27,6 +27,64 @@ python -m ipykernel install --user --name docs_env_sectionate --display-name "do
 jupyter-lab
 ```
 
+Upgrading from 0.3 to 0.4
+-------------------------
+
+0.4 reads the grid's topology from the `xgcm.Grid` itself, which is what lets it trace
+sections across tripolar folds and multi-tile grids. Code written for 0.3 needs these
+changes:
+
+- **No `topology` keyword.** Declare the topology on the grid instead: a zonally
+  periodic axis with `padding={"X": "periodic", ...}`, a tripolar fold with
+  `padding={"Y": {"fold": "corner"}}` (F-point pivot, as in MOM6) or `{"fold": "center"}`
+  (T-point pivot, as in NEMO's ORCA2/ORCA025), and tiles with `face_connections`. This
+  needs `xgcm >= 0.10.2`. Where a model puts the pole somewhere other than xgcm's default
+  column (Oceananigans' T pivot, or a rolled grid), declare it with the fold's `"pole"`
+  key, e.g. `{"fold": "T", "pole": {"X": -0.5}}`.
+  `grid_section(..., topology=...)` and `extract_tracer(..., topology=...)` raise a
+  `ValueError` saying so.
+- **`grid_section` returns five arrays**, `i_c, j_c, f_c, lons_c, lats_c`. `f_c` is each
+  point's tile index (zeros on a single-tile grid). Pass it on to the transport and
+  tracer functions; it is required on a multi-tile grid.
+- **Open sections use a left-of-transect sign.** For a section that does not end on the
+  corner it started from, `positive_in=True` means positive transport to the left of the
+  direction of travel, from the first waypoint to the last, and a `UserWarning` says so.
+  Some open sections change sign relative to 0.3.
+- **`f_c` comes after `j_c`.** `convergent_transport`, `extract_tracer`,
+  `uvindices_from_qindices` and `uvcoords_from_qindices` take `f_c` as their argument
+  after `j_c`, so pass the arguments that follow it (`utr`, `vtr`, `sect_coord`, ...) by
+  keyword. A 0.3-style positional call raises a `TypeError` that says so.
+- **Removed functions:** `create_section`, `create_section_composite`,
+  `infer_grid_path_from_geo`, `fold_partner_offset`, `wrap_corner_idx`,
+  `stereographic_projection`, `check_topology`, `check_curve`,
+  `check_latitude_circle_direction` and `signed_longitude_difference`, and the constants
+  `TOPOLOGIES` and `TRIPOLAR_FOLD_ROWS`. Use `grid_section`, and
+  `is_section_counterclockwise` for a loop's orientation. `sectionate.infer_grid_path` is
+  no longer exported: the walk is now `sectionate.walk.infer_grid_path`, which takes
+  corner nodes and a topology. `check_symmetric` (formerly also exported at the top
+  level) is now `sectionate.gridutils.check_outer` (True only for `"outer"` corners; see
+  `corner_position`).
+- **Closed sections:** inside is the side of the loop that does not contain the North
+  Pole, as before, now decided robustly at any size and latitude; `positive_in=(lon, lat)`
+  names a point inside instead. Both hold for any loop that does not cross itself, however
+  re-entrant; a self-crossing loop (a figure eight) is not detected and gives one lobe's
+  convergence minus the other's.
+- **`is_mask_inside`** no longer takes `idx`: it checks the mask against every face of
+  the section and raises if they disagree.
+- **New modules.** `sectionate.topology` holds the corner topology
+  (`corner_topology(grid)`, and `declare_identifications` for seams that
+  `face_connections` cannot express, such as LLC90's southern fold), and
+  `sectionate.walk` the walk. Most users need neither directly.
+- **`join_sections`** takes waypoint `Section`s only; join first, then grid the result
+  with `GriddedSection`.
+- **Tracers:** `extract_tracer` now also works across tile seams (taking the cells on
+  either side of each face from the grid's topology, as it already did across periodic
+  boundaries and folds), and a tracer value of exactly zero is no longer turned into NaN.
+- **Vertical axis:** `convergent_transport` no longer takes `layer` or `interface`:
+  declare the vertical axis on the grid instead.
+- **Saved sections:** files saved by `save_gridded_section` before 0.4 have no `f_c` and
+  must be traced again.
+
 Releasing
 ---------
 
